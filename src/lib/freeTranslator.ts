@@ -6,6 +6,7 @@ import {
   looksLikeHinglish,
   runFreeTranslationPipeline,
 } from './translationCore';
+import { isValidHeaderApiKey, sanitizeApiKey } from './directGemini';
 
 export { devanagariToHinglish, hasDevanagari, isUntranslatableText, looksLikeHinglish };
 
@@ -33,8 +34,8 @@ async function serverTranslate(
   const timer = window.setTimeout(() => ctrl.abort(), 6500);
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const trimmedKey = options?.apiKey?.trim();
-    if (trimmedKey) {
+    const trimmedKey = options?.apiKey ? sanitizeApiKey(options.apiKey) : '';
+    if (trimmedKey && isValidHeaderApiKey(trimmedKey)) {
       headers['x-gemini-api-key'] = trimmedKey;
     }
 

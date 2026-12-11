@@ -138,17 +138,24 @@ export function SettingsModal({
 
   const handleSaveKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = keyInput.trim();
+    const cleaned = keyInput
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .trim()
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .replace(/\s+/g, '');
+    setKeyInput(cleaned);
+    const unchanged = cleaned === apiKey;
     onSaveApiKey(cleaned);
-    setSavedNotice('Saved to browser storage');
-    await onRefreshModels(cleaned);
+    setSavedNotice(cleaned ? 'Saved to browser storage' : 'API key removed');
+    if (unchanged) {
+      await onRefreshModels(cleaned);
+    }
   };
 
   const handleClearKey = async () => {
     setKeyInput('');
     onSaveApiKey('');
     setSavedNotice('API key removed from local storage');
-    await onRefreshModels('');
   };
 
   const handleSaveName = async () => {

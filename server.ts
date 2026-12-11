@@ -100,12 +100,51 @@ function createAiClient(apiKey: string) {
   });
 }
 
+function cleanServerApiKey(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/\s+/g, '');
+}
+
 function getApiKeyFromRequest(req: Request): string {
-  const headerKey = req.header('x-gemini-api-key')?.trim();
+  const headerKey = cleanServerApiKey(req.header('x-gemini-api-key'));
   if (headerKey) {
     return headerKey;
   }
-  return process.env.GEMINI_API_KEY?.trim() || '';
+  const bodyKey = cleanServerApiKey((req.body as { apiKey?: unknown } | undefined)?.apiKey);
+  if (bodyKey) {
+    return bodyKey;
+  }
+  return cleanServerApiKey(process.env.GEMINI_API_KEY);
+}
+
+function formatGeminiErrorMessage(error: unknown): string {
+  let msg = error instanceof Error ? error.message : 'Unable to verify API key.';
+  const trimmed = msg.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string } };
+      if (parsed?.error?.message) {
+        msg = parsed.error.message;
+      }
+    } catch {
+      // Keep original
+    }
+  }
+  const lower = msg.toLowerCase();
+  if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || lower.includes('invalid api key')) {
+    return 'API key invalid hai. Please double-check karke sahi Gemini API key paste karein.';
+  }
+  if (lower.includes('permission_denied') || lower.includes('expired')) {
+    return 'Yeh API key expired ya restricted hai. Nayi valid Gemini API key try karein.';
+  }
+  if (lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('429')) {
+    return 'Is API key ki quota limit khatam ho gayi hai. Thodi der baad try karein.';
+  }
+  return msg.length > 220 ? `${msg.slice(0, 217)}...` : msg;
 }
 
 interface CompanionPayload {
@@ -201,7 +240,8 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  app.get('/api/models', async (req: Request, res: Response) => {
+  const handleModelsRequest = async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const apiKey = getApiKeyFromRequest(req);
     const catalogMap = new Map<string, CuratedModel>();
     for (const model of CURATED_GEMINI_MODELS) {
@@ -218,39 +258,64 @@ async function startServer() {
       return;
     }
 
+    if (/[^\x21-\x7E]/.test(apiKey)) {
+      res.status(200).json({
+        models: Array.from(catalogMap.values()),
+        liveFetched: false,
+        keyPresent: true,
+        keyValid: false,
+        error: 'API key me invalid characters hain — sirf apni AIza... key paste karein.',
+      });
+      return;
+    }
+
     try {
       const ai = createAiClient(apiKey);
-      const pager = await ai.models.list();
-      const liveModels: CuratedModel[] = [];
+      const liveModels = await Promise.race([
+        (async () => {
+          const pager = await ai.models.list();
+          const collected: CuratedModel[] = [];
 
-      for await (const m of pager) {
-        const rawName = m.name || '';
-        const cleanId = rawName.replace(/^models\//, '');
-        if (!cleanId || isLegacyOrNonChatModel(cleanId)) {
-          continue;
-        }
+          for await (const m of pager) {
+            const rawName = m.name || '';
+            const cleanId = rawName.replace(/^models\//, '');
+            if (!cleanId || isLegacyOrNonChatModel(cleanId)) {
+              continue;
+            }
 
-        const supportedActions = m.supportedActions || [];
-        if (
-          supportedActions.length > 0 &&
-          !supportedActions.includes('generateContent')
-        ) {
-          continue;
-        }
+            const supportedActions = m.supportedActions || [];
+            if (
+              supportedActions.length > 0 &&
+              !supportedActions.includes('generateContent')
+            ) {
+              continue;
+            }
 
-        const existing = catalogMap.get(cleanId);
-        if (existing) {
-          liveModels.push(existing);
-        } else {
-          liveModels.push({
-            id: cleanId,
-            name: m.displayName || cleanId,
-            description: m.description || 'Gemini generative chat model.',
-            tier: cleanId.includes('pro') || cleanId.includes('neon') || cleanId.includes('carbon') || cleanId.includes('argon') ? 'paid' : 'free',
-            category: 'Gemini API',
-          });
-        }
-      }
+            const existing = catalogMap.get(cleanId);
+            if (existing) {
+              collected.push(existing);
+            } else {
+              collected.push({
+                id: cleanId,
+                name: m.displayName || cleanId,
+                description: m.description || 'Gemini generative chat model.',
+                tier:
+                  cleanId.includes('pro') ||
+                  cleanId.includes('neon') ||
+                  cleanId.includes('carbon') ||
+                  cleanId.includes('argon')
+                    ? 'paid'
+                    : 'free',
+                category: 'Gemini API',
+              });
+            }
+          }
+          return collected;
+        })(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Verification timeout ho gaya. Dubara try karein.')), 12000)
+        ),
+      ]);
 
       for (const live of liveModels) {
         catalogMap.set(live.id, live);
@@ -264,16 +329,18 @@ async function startServer() {
         liveCount: liveModels.length,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to verify API key.';
       res.status(200).json({
         models: Array.from(catalogMap.values()),
         liveFetched: false,
         keyPresent: true,
         keyValid: false,
-        error: message,
+        error: formatGeminiErrorMessage(error),
       });
     }
-  });
+  };
+
+  app.get('/api/models', handleModelsRequest);
+  app.post('/api/models', handleModelsRequest);
 
   app.post('/api/chat', async (req: Request, res: Response) => {
     const apiKey = getApiKeyFromRequest(req);

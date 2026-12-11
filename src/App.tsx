@@ -69,6 +69,13 @@ import {
 } from './lib/storage';
 import { compressAvatarFile, sanitizeAvatarUrl } from './lib/imageUtils';
 import {
+  extractFriendlyGeminiError,
+  isValidHeaderApiKey,
+  sanitizeApiKey,
+  streamChatDirectWithUserKey,
+  verifyModelsDirectWithUserKey,
+} from './lib/directGemini';
+import {
   checkProfileNameAvailability,
   ensureGlobalDirectoryConnected,
   P2PMeshSession,
@@ -218,6 +225,7 @@ export default function App() {
   const companionsRef = useRef(companions);
   const apiKeyRef = useRef(apiKey);
   const messagesByCompanionRef = useRef(messagesByCompanion);
+  const modelsReqIdRef = useRef(0);
   const activeChatIdRef = useRef('');
   const mobileViewRef = useRef<MobileView>(mobileView);
 
@@ -729,44 +737,94 @@ export default function App() {
 
   const fetchModels = useCallback(
     async (overrideKey?: string) => {
-      const keyToUse = overrideKey !== undefined ? overrideKey : apiKey;
+      const rawKey = overrideKey !== undefined ? overrideKey : apiKeyRef.current;
+      const keyToUse = sanitizeApiKey(rawKey);
+      const reqId = ++modelsReqIdRef.current;
+
+      if (keyToUse && !isValidHeaderApiKey(keyToUse)) {
+        setKeyStatus({
+          checked: true,
+          valid: false,
+          error: 'API key me invalid characters hain — sirf apni AIza... key paste karein.',
+        });
+        setIsLoadingModels(false);
+        return;
+      }
+
       setIsLoadingModels(true);
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 12000);
+      let serverAvailable = false;
+
       try {
         const res = await fetch('/api/models', {
-          headers: keyToUse ? { 'x-gemini-api-key': keyToUse } : {},
+          method: 'POST',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(keyToUse ? { 'x-gemini-api-key': keyToUse } : {}),
+          },
+          body: JSON.stringify({ apiKey: keyToUse }),
+          signal: ctrl.signal,
         });
-        const data = (await res.json()) as {
-          models?: GeminiModelOption[];
-          keyPresent?: boolean;
-          keyValid?: boolean;
-          liveCount?: number;
-          error?: string;
-        };
-        if (Array.isArray(data.models) && data.models.length > 0) {
-          setModels(data.models);
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as {
+            models?: GeminiModelOption[];
+            keyPresent?: boolean;
+            keyValid?: boolean;
+            liveCount?: number;
+            error?: string;
+          };
+          serverAvailable = true;
+          if (reqId !== modelsReqIdRef.current) return;
+          if (Array.isArray(data.models) && data.models.length > 0) {
+            setModels(data.models);
+          }
+          setKeyStatus({
+            checked: Boolean(keyToUse || data.keyPresent),
+            valid: Boolean(data.keyValid),
+            liveCount: data.liveCount,
+            error: data.error ? extractFriendlyGeminiError(data.error) : undefined,
+          });
         }
-        setKeyStatus({
-          checked: Boolean(keyToUse || data.keyPresent),
-          valid: Boolean(data.keyValid),
-          liveCount: data.liveCount,
-          error: data.error,
-        });
       } catch {
-        setKeyStatus({
-          checked: Boolean(keyToUse),
-          valid: false,
-          error: 'Could not reach server to verify models.',
-        });
+        serverAvailable = false;
       } finally {
+        window.clearTimeout(timer);
+      }
+
+      if (!serverAvailable) {
+        if (keyToUse) {
+          const direct = await verifyModelsDirectWithUserKey(keyToUse);
+          if (reqId !== modelsReqIdRef.current) return;
+          if (direct.models.length > 0) {
+            setModels(direct.models);
+          }
+          setKeyStatus({
+            checked: true,
+            valid: direct.keyValid,
+            liveCount: direct.liveCount,
+            error: direct.error,
+          });
+        } else if (reqId === modelsReqIdRef.current) {
+          setKeyStatus({
+            checked: false,
+            valid: false,
+          });
+        }
+      }
+
+      if (reqId === modelsReqIdRef.current) {
         setIsLoadingModels(false);
       }
     },
-    [apiKey]
+    []
   );
 
   useEffect(() => {
-    fetchModels();
-  }, [fetchModels]);
+    void fetchModels(apiKey);
+  }, [apiKey, fetchModels]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -822,8 +880,10 @@ export default function App() {
   }, [isEmojiPickerOpen]);
 
   const handleSaveApiKey = (nextKey: string) => {
-    setApiKey(nextKey);
-    setStoredApiKey(nextKey);
+    const cleaned = sanitizeApiKey(nextKey);
+    apiKeyRef.current = cleaned;
+    setApiKey(cleaned);
+    setStoredApiKey(cleaned);
   };
 
   const handleSelectModel = (modelId: string) => {
@@ -1166,84 +1226,118 @@ export default function App() {
     setIsStreaming(true);
 
     try {
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiKey ? { 'x-gemini-api-key': apiKey } : {}),
+      const cleanedKey = sanitizeApiKey(apiKey);
+      const chatPayload = {
+        messages: nextWithUser.map((m) => ({ role: m.role, text: m.text })),
+        companion: {
+          name: activeCompanion.name,
+          gender: activeCompanion.gender,
+          languageStyle: effectiveLanguageStyle,
+          vibe: activeCompanion.vibe,
+          bio: activeCompanion.bio,
+          userName,
         },
-        body: JSON.stringify({
-          messages: nextWithUser.map((m) => ({ role: m.role, text: m.text })),
-          companion: {
-            name: activeCompanion.name,
-            gender: activeCompanion.gender,
-            languageStyle: effectiveLanguageStyle,
-            vibe: activeCompanion.vibe,
-            bio: activeCompanion.bio,
-            userName,
-          },
-          model: activeModel,
-        }),
-      });
+        model: activeModel,
+      };
 
-      if (!response.ok) {
-        const errBody = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Could not get a response from Gemini.');
-      }
-
-      if (!response.body) {
-        throw new Error('Empty response stream.');
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
       let accumulatedText = '';
+      const appendDelta = (delta: string) => {
+        accumulatedText += delta;
+        const updatedMsgs: ChatMessage[] = [
+          ...nextWithUser,
+          {
+            id: assistantMsgId,
+            role: 'model',
+            text: accumulatedText,
+            timestamp: Date.now(),
+          },
+        ];
+        setMessagesByCompanion((prev) => ({
+          ...prev,
+          [companionId]: updatedMsgs,
+        }));
+      };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+      let response: Response | null = null;
+      try {
+        response = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(cleanedKey && isValidHeaderApiKey(cleanedKey)
+              ? { 'x-gemini-api-key': cleanedKey }
+              : {}),
+          },
+          body: JSON.stringify(chatPayload),
+        });
+      } catch {
+        response = null;
+      }
 
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
+      const respContentType = response?.headers.get('content-type') || '';
+      const serverMissingOrHtml =
+        !response ||
+        response.status === 404 ||
+        response.status === 405 ||
+        respContentType.includes('text/html');
 
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payloadStr = trimmed.slice(5).trim();
-          if (!payloadStr) continue;
+      if (!response || serverMissingOrHtml) {
+        if (!cleanedKey) {
+          throw new Error('Server unreachable. Settings me apni Gemini API key paste karein.');
+        }
+        await streamChatDirectWithUserKey({
+          userApiKey: cleanedKey,
+          ...chatPayload,
+          onChunk: appendDelta,
+        });
+      } else {
+        if (!response.ok) {
+          const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(
+            extractFriendlyGeminiError(errBody.error || 'Could not get a response from Gemini.')
+          );
+        }
 
-          try {
-            const event = JSON.parse(payloadStr) as {
-              type: 'chunk' | 'done' | 'error';
-              text?: string;
-              error?: string;
-            };
+        if (!response.body) {
+          throw new Error('Empty response stream.');
+        }
 
-            if (event.type === 'chunk' && event.text) {
-              accumulatedText += event.text;
-              const updatedMsgs: ChatMessage[] = [
-                ...nextWithUser,
-                {
-                  id: assistantMsgId,
-                  role: 'model',
-                  text: accumulatedText,
-                  timestamp: Date.now(),
-                },
-              ];
-              setMessagesByCompanion((prev) => ({
-                ...prev,
-                [companionId]: updatedMsgs,
-              }));
-            } else if (event.type === 'error') {
-              throw new Error(event.error || 'Failed to generate reply.');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payloadStr = trimmed.slice(5).trim();
+            if (!payloadStr) continue;
+
+            try {
+              const event = JSON.parse(payloadStr) as {
+                type: 'chunk' | 'done' | 'error';
+                text?: string;
+                error?: string;
+              };
+
+              if (event.type === 'chunk' && event.text) {
+                appendDelta(event.text);
+              } else if (event.type === 'error') {
+                throw new Error(extractFriendlyGeminiError(event.error || 'Failed to generate reply.'));
+              }
+            } catch (innerErr) {
+              if (innerErr instanceof SyntaxError) {
+                continue;
+              }
+              throw innerErr;
             }
-          } catch (innerErr) {
-            if (innerErr instanceof SyntaxError) {
-              continue;
-            }
-            throw innerErr;
           }
         }
       }
