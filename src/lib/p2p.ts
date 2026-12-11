@@ -2,6 +2,7 @@ import mqtt, { type MqttClient } from 'mqtt';
 import type { OnlinePeer, TranslationMode } from '../types';
 import { normalizeProfileId } from './storage';
 import { translateFree } from './freeTranslator';
+import { sanitizeAvatarUrl } from './imageUtils';
 
 const MQTT_BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
 const TOPIC_ROOT = 'noor/mesh/47967ac75fb9';
@@ -10,17 +11,45 @@ const ONLINE_PREFIX = `${TOPIC_ROOT}/online/`;
 const INBOX_PREFIX = `${TOPIC_ROOT}/inbox/`;
 
 export interface P2PChatPacket {
-  kind: 'chat';
+  kind: 'chat' | 'delete-message' | 'clear-chat';
   messageId: string;
+  targetMessageId?: string;
   fromUserId: string;
   fromName: string;
+  fromAvatar?: string;
   text: string;
   timestamp: number;
+}
+
+const PENDING_SYNC_STORAGE_KEY = 'chatex_pending_sync_v1';
+
+function loadPendingSyncMap(): Record<string, P2PChatPacket[]> {
+  try {
+    const raw = window.localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, P2PChatPacket[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePendingSyncMap(map: Record<string, P2PChatPacket[]>) {
+  try {
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 interface GlobalProfileRecord {
   userId: string;
   name: string;
+  avatarUrl?: string;
   ownerClientId: string;
   createdAt: number;
 }
@@ -28,6 +57,7 @@ interface GlobalProfileRecord {
 interface GlobalOnlineRecord {
   userId: string;
   name: string;
+  avatarUrl?: string;
   clientId: string;
   tabId: string;
   joinedAt: number;
@@ -118,10 +148,13 @@ function getGlobalOnlineList(excludeUserId?: string): OnlinePeer[] {
     const uid = normalizeProfileId(rec.userId || rec.name);
     if (excludeUserId && uid === excludeUserId) continue;
     if (!byUser.has(uid)) {
+      const profAvatar = sanitizeAvatarUrl(globalProfiles.get(uid)?.avatarUrl);
+      const onlineAvatar = sanitizeAvatarUrl(rec.avatarUrl);
       byUser.set(uid, {
         peerId: uid,
         userId: uid,
         name: rec.name,
+        avatarUrl: onlineAvatar || profAvatar,
         joinedAt: rec.joinedAt || now,
         isOnline: true,
       });
@@ -143,6 +176,7 @@ function getGlobalDirectoryList(excludeUserId?: string): OnlinePeer[] {
         peerId: uid,
         userId: uid,
         name: rec.name,
+        avatarUrl: sanitizeAvatarUrl(rec.avatarUrl),
         joinedAt: rec.createdAt || Date.now(),
         isOnline: false,
       });
@@ -214,7 +248,8 @@ export async function checkProfileNameAvailability(
 
 export async function registerProfileName(
   name: string,
-  clientId: string
+  clientId: string,
+  avatarUrl?: string
 ): Promise<{ ok: boolean; userId?: string; name?: string; error?: string }> {
   ensureGlobalDirectoryConnected();
   const trimmed = name.trim().replace(/\s+/g, ' ');
@@ -222,6 +257,7 @@ export async function registerProfileName(
     return { ok: false, error: 'Name must be at least 2 characters.' };
   }
   const userId = normalizeProfileId(trimmed);
+  const cleanAvatar = avatarUrl !== undefined ? sanitizeAvatarUrl(avatarUrl) : undefined;
 
   // Check global directory first
   const globalMatch = globalProfiles.get(userId);
@@ -237,7 +273,11 @@ export async function registerProfileName(
     const res = await fetch('/api/p2p/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: trimmed, clientId }),
+      body: JSON.stringify({
+        name: trimmed,
+        clientId,
+        ...(cleanAvatar !== undefined ? { avatarUrl: cleanAvatar } : {}),
+      }),
     });
     const data = (await res.json()) as {
       ok?: boolean;
@@ -266,6 +306,7 @@ export async function registerProfileName(
     const nextRecord: GlobalProfileRecord = {
       userId,
       name: trimmed,
+      avatarUrl: cleanAvatar !== undefined ? cleanAvatar : globalMatch?.avatarUrl || '',
       ownerClientId: clientId,
       createdAt: globalMatch?.createdAt || Date.now(),
     };
@@ -291,6 +332,7 @@ interface CreateP2PSessionOptions {
   clientId: string;
   tabId: string;
   userName: string;
+  avatarUrl?: string;
   onOnlinePeersChange: (peers: OnlinePeer[]) => void;
   onDirectoryPeersChange?: (peers: OnlinePeer[]) => void;
   onIncomingMessage: (packet: P2PChatPacket) => void;
@@ -315,6 +357,7 @@ export class P2PMeshSession {
   private tabId: string;
   private userName: string;
   private userId: string;
+  private avatarUrl: string;
   private ws: WebSocket | null = null;
   private mqttClient: MqttClient | null = null;
   private localPeers = new Map<string, OnlinePeer>();
@@ -337,6 +380,7 @@ export class P2PMeshSession {
     this.tabId = options.tabId;
     this.userName = options.userName.trim().replace(/\s+/g, ' ');
     this.userId = normalizeProfileId(this.userName);
+    this.avatarUrl = sanitizeAvatarUrl(options.avatarUrl);
     this.onOnlinePeersChange = options.onOnlinePeersChange;
     this.onDirectoryPeersChange = options.onDirectoryPeersChange;
     this.onIncomingMessage = options.onIncomingMessage;
@@ -401,12 +445,13 @@ export class P2PMeshSession {
         client.subscribe(`${PROFILE_PREFIX}#`, { qos: 0 });
         client.subscribe(`${ONLINE_PREFIX}#`, { qos: 0 });
 
-        // Ensure profile record exists globally
+        // Ensure profile record exists globally with latest avatar
         const existingProf = globalProfiles.get(this.userId);
         if (!existingProf || existingProf.ownerClientId === this.clientId) {
           const profRec: GlobalProfileRecord = {
             userId: this.userId,
             name: this.userName,
+            avatarUrl: this.avatarUrl,
             ownerClientId: this.clientId,
             createdAt: existingProf?.createdAt || Date.now(),
           };
@@ -489,6 +534,7 @@ export class P2PMeshSession {
     const record: GlobalOnlineRecord = {
       userId: this.userId,
       name: this.userName,
+      avatarUrl: this.avatarUrl,
       clientId: this.clientId,
       tabId: this.tabId,
       joinedAt: Date.now(),
@@ -543,6 +589,7 @@ export class P2PMeshSession {
           JSON.stringify({
             type: 'join',
             name: this.userName,
+            avatarUrl: this.avatarUrl,
             clientId: this.clientId,
             tabId: this.tabId,
           })
@@ -637,7 +684,12 @@ export class P2PMeshSession {
     }
     for (const [uid, p] of this.localPeers.entries()) {
       if (uid !== this.userId) {
-        mergedOnline.set(uid, p);
+        const prev = mergedOnline.get(uid);
+        mergedOnline.set(uid, {
+          ...prev,
+          ...p,
+          avatarUrl: sanitizeAvatarUrl(p.avatarUrl) || sanitizeAvatarUrl(prev?.avatarUrl),
+        });
       }
     }
 
@@ -645,6 +697,7 @@ export class P2PMeshSession {
       a.name.localeCompare(b.name)
     );
     this.onOnlinePeersChange(onlineList);
+    this.flushPendingSyncForOnlinePeers(onlineList);
 
     if (this.onDirectoryPeersChange) {
       const directory = new Map<string, OnlinePeer>(mergedOnline);
@@ -694,6 +747,7 @@ export class P2PMeshSession {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: this.userName,
+          avatarUrl: this.avatarUrl,
           clientId: this.clientId,
           tabId: this.tabId,
         }),
@@ -789,7 +843,12 @@ export class P2PMeshSession {
       dc.onmessage = (ev) => {
         try {
           const packet = JSON.parse(String(ev.data)) as P2PChatPacket;
-          if (packet && packet.kind === 'chat') {
+          if (
+            packet &&
+            (packet.kind === 'chat' ||
+              packet.kind === 'delete-message' ||
+              packet.kind === 'clear-chat')
+          ) {
             this.handlePacket(packet);
           }
         } catch {
@@ -917,10 +976,15 @@ export class P2PMeshSession {
   }
 
   public updateName(nextName: string) {
+    this.updateProfile(nextName, this.avatarUrl);
+  }
+
+  public updateProfile(nextName: string, nextAvatar: string) {
     const trimmed = nextName.trim().replace(/\s+/g, ' ');
     if (!trimmed) return;
     const prevUserId = this.userId;
     const nextUserId = normalizeProfileId(trimmed);
+    const cleanAvatar = sanitizeAvatarUrl(nextAvatar);
 
     if (prevUserId && prevUserId !== nextUserId) {
       this.clearMyOnlinePresence(prevUserId);
@@ -928,10 +992,26 @@ export class P2PMeshSession {
 
     this.userName = trimmed;
     this.userId = nextUserId;
+    this.avatarUrl = cleanAvatar;
 
     if (prevUserId !== nextUserId) {
       this.connectGlobalMqtt();
     } else {
+      if (this.mqttClient?.connected) {
+        const existingProf = globalProfiles.get(this.userId);
+        const profRec: GlobalProfileRecord = {
+          userId: this.userId,
+          name: this.userName,
+          avatarUrl: this.avatarUrl,
+          ownerClientId: this.clientId,
+          createdAt: existingProf?.createdAt || Date.now(),
+        };
+        globalProfiles.set(this.userId, profRec);
+        this.mqttClient.publish(`${PROFILE_PREFIX}${this.userId}`, JSON.stringify(profRec), {
+          retain: true,
+          qos: 1,
+        });
+      }
       this.publishMqttOnlinePresence();
     }
 
@@ -940,6 +1020,7 @@ export class P2PMeshSession {
         JSON.stringify({
           type: 'join',
           name: this.userName,
+          avatarUrl: this.avatarUrl,
           clientId: this.clientId,
           tabId: this.tabId,
         })
@@ -1040,6 +1121,74 @@ export class P2PMeshSession {
     }
 
     return mqttPublished && isGloballyOnline;
+  }
+
+  private queuePendingSync(targetId: string, packet: P2PChatPacket) {
+    const map = loadPendingSyncMap();
+    const list = map[targetId] || [];
+    if (packet.kind === 'clear-chat') {
+      // Clear-chat supersedes older delete events for this peer
+      map[targetId] = [packet];
+    } else if (!list.some((p) => p.messageId === packet.messageId)) {
+      map[targetId] = [...list.slice(-49), packet];
+    }
+    savePendingSyncMap(map);
+  }
+
+  private flushPendingSyncForOnlinePeers(onlineList: OnlinePeer[]) {
+    if (this.destroyed || onlineList.length === 0) return;
+    const map = loadPendingSyncMap();
+    const pendingTargets = Object.keys(map);
+    if (pendingTargets.length === 0) return;
+
+    const onlineSet = new Set(onlineList.map((p) => normalizeProfileId(p.userId || p.peerId)));
+    let changed = false;
+
+    for (const targetId of pendingTargets) {
+      if (!onlineSet.has(targetId)) continue;
+      const packets = map[targetId] || [];
+      delete map[targetId];
+      changed = true;
+      for (const pkt of packets) {
+        void this.sendSyncPacket(targetId, pkt, false);
+      }
+    }
+
+    if (changed) {
+      savePendingSyncMap(map);
+    }
+  }
+
+  /**
+   * Sends a two-way delete/clear sync packet across all active transports so both sides stay in sync.
+   * Automatically queues locally if the peer is currently offline and retries once they reappear online.
+   */
+  public async sendSyncPacket(
+    toUserId: string,
+    packet: P2PChatPacket,
+    queueIfOffline = true
+  ): Promise<boolean> {
+    const targetId = normalizeProfileId(toUserId);
+    if (!targetId) return false;
+
+    let deliveredDirect = false;
+    const slot = this.rtcPeers.get(targetId);
+    if (slot?.dc && slot.dc.readyState === 'open') {
+      try {
+        slot.dc.send(JSON.stringify(packet));
+        deliveredDirect = true;
+      } catch {
+        deliveredDirect = false;
+      }
+    }
+
+    const deliveredRelay = await this.sendMessage(targetId, packet);
+    const delivered = deliveredDirect || deliveredRelay;
+
+    if (!delivered && queueIfOffline) {
+      this.queuePendingSync(targetId, packet);
+    }
+    return delivered;
   }
 
   public destroy() {

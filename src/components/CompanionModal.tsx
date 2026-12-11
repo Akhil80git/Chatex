@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Camera, Trash2, X } from 'lucide-react';
 import type { Companion, CompanionGender, LanguageStyle } from '../types';
 import { AVATAR_PRESETS } from '../lib/storage';
+import { compressAvatarFile } from '../lib/imageUtils';
 import { Avatar } from './Avatar';
 
 interface CompanionModalProps {
@@ -35,6 +36,8 @@ export function CompanionModal({
   const [bio, setBio] = useState('');
   const [avatarUrl, setAvatarUrl] = useState(AVATAR_PRESETS[0].url);
   const [nameError, setNameError] = useState('');
+  const [photoError, setPhotoError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -54,19 +57,35 @@ export function CompanionModal({
       setAvatarUrl(AVATAR_PRESETS[0].url);
     }
     setNameError('');
+    setPhotoError('');
   }, [isOpen, editingCompanion]);
 
   if (!isOpen) return null;
 
   const handleGenderChange = (nextGender: CompanionGender) => {
     setGender(nextGender);
-    if (!editingCompanion) {
+    if (!editingCompanion && !avatarUrl.startsWith('data:image/')) {
       const match = AVATAR_PRESETS.find((preset) => preset.gender === nextGender);
       if (match) {
         setAvatarUrl(match.url);
       }
     }
   };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoError('');
+    try {
+      const compressed = await compressAvatarFile(file, 220);
+      setAvatarUrl(compressed);
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Failed to load photo.');
+    }
+  };
+
+  const isCustomUploaded = avatarUrl.startsWith('data:image/');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,19 +219,50 @@ export function CompanionModal({
             </div>
           </div>
 
-          {/* Avatar Picker */}
-          <div className="space-y-2">
-            <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
-              Profile Photo
-            </span>
+          {/* Avatar Picker + Custom Photo Upload */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
+                Profile Photo
+              </span>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-teal-600/40 bg-teal-700/8 px-2.5 py-1 text-xs font-medium text-teal-800 transition-colors hover:bg-teal-700/15 dark:border-teal-400/40 dark:bg-teal-500/15 dark:text-teal-200 dark:hover:bg-teal-500/25"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                {isCustomUploaded ? 'Change Photo' : 'Upload Photo'}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handlePhotoUpload(e)}
+                className="hidden"
+              />
+            </div>
+
             <div className="flex flex-wrap items-center gap-3">
+              {isCustomUploaded && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="relative rounded-full p-0.5 ring-2 ring-teal-700 ring-offset-2 ring-offset-white transition-transform active:scale-95 dark:ring-teal-500 dark:ring-offset-[#121821]"
+                  title="Uploaded photo (tap to change)"
+                >
+                  <Avatar src={avatarUrl} name={name || 'Photo'} size="md" />
+                </button>
+              )}
               {AVATAR_PRESETS.map((preset) => {
                 const selected = avatarUrl === preset.url;
                 return (
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => setAvatarUrl(preset.url)}
+                    onClick={() => {
+                      setAvatarUrl(preset.url);
+                      setPhotoError('');
+                    }}
                     className={`rounded-full p-0.5 transition-transform active:scale-95 ${
                       selected
                         ? 'ring-2 ring-teal-700 ring-offset-2 ring-offset-white dark:ring-teal-500 dark:ring-offset-[#121821]'
@@ -226,7 +276,10 @@ export function CompanionModal({
               })}
               <button
                 type="button"
-                onClick={() => setAvatarUrl('')}
+                onClick={() => {
+                  setAvatarUrl('');
+                  setPhotoError('');
+                }}
                 className={`rounded-full p-0.5 transition-transform active:scale-95 ${
                   avatarUrl === ''
                     ? 'ring-2 ring-teal-700 ring-offset-2 ring-offset-white dark:ring-teal-500 dark:ring-offset-[#121821]'
@@ -237,6 +290,9 @@ export function CompanionModal({
                 <Avatar name={name || 'N'} size="md" />
               </button>
             </div>
+            {photoError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{photoError}</p>
+            )}
           </div>
 
           {/* Vibe */}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User } from 'lucide-react';
 
 interface AvatarProps {
@@ -16,6 +16,10 @@ const SIZE_CLASSES: Record<'sm' | 'md' | 'lg', string> = {
 
 export function Avatar({ src, name, size = 'md', className = '' }: AvatarProps) {
   const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
 
   const initials = name
     .trim()

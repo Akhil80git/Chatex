@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   Eye,
   EyeOff,
@@ -22,6 +23,8 @@ import type {
 } from '../types';
 import { CHAT_BG_THEMES, CHAT_TEXT_STYLES } from '../lib/storage';
 import { checkProfileNameAvailability } from '../lib/p2p';
+import { compressAvatarFile } from '../lib/imageUtils';
+import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsModalProps {
@@ -42,6 +45,8 @@ interface SettingsModalProps {
   };
   onRefreshModels: (overrideKey?: string) => Promise<void>;
   userName: string;
+  userAvatar: string;
+  onChangeUserAvatar: (avatarUrl: string) => void;
   clientId: string;
   onSaveUserName: (name: string) => Promise<{ ok: boolean; error?: string }>;
   theme: ThemeMode;
@@ -69,6 +74,8 @@ export function SettingsModal({
   keyStatus,
   onRefreshModels,
   userName,
+  userAvatar,
+  onChangeUserAvatar,
   clientId,
   onSaveUserName,
   theme,
@@ -92,6 +99,8 @@ export function SettingsModal({
   const [isSavingName, setIsSavingName] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
+  const [avatarError, setAvatarError] = useState('');
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -408,13 +417,71 @@ export function SettingsModal({
           {/* Section 3: Your Profile, Background Theme & Chat Text */}
           <section className="space-y-5">
             <div className="grid gap-5 sm:grid-cols-2">
-              <div className="space-y-2">
-                <label
-                  htmlFor="user-display-name"
-                  className="block font-display text-sm font-semibold text-slate-900 dark:text-slate-100"
-                >
-                  Your Profile Name (Unique ID)
-                </label>
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => avatarFileInputRef.current?.click()}
+                    className="group relative shrink-0 rounded-full focus:outline-none"
+                    title="Change profile photo"
+                  >
+                    <Avatar src={userAvatar} name={nameInput.trim() || userName || 'You'} size="md" />
+                    <span className="absolute -right-0.5 -bottom-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white bg-teal-700 text-white dark:border-[#121821] dark:bg-teal-600">
+                      <Camera className="h-2.5 w-2.5" />
+                    </span>
+                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => avatarFileInputRef.current?.click()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                      {userAvatar ? 'Change Photo' : 'Upload Photo'}
+                    </button>
+                    {userAvatar && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatarError('');
+                          onChangeUserAvatar('');
+                        }}
+                        className="inline-flex min-h-[34px] items-center rounded-lg px-2 py-1 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={avatarFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      setAvatarError('');
+                      try {
+                        const compressed = await compressAvatarFile(file, 180);
+                        onChangeUserAvatar(compressed);
+                      } catch (err) {
+                        setAvatarError(err instanceof Error ? err.message : 'Failed to load photo.');
+                      }
+                    }}
+                  />
+                </div>
+                {avatarError && (
+                  <p className="text-xs text-rose-600 dark:text-rose-400">{avatarError}</p>
+                )}
+
+                <div className="space-y-2">
+                  <label
+                    htmlFor="user-display-name"
+                    className="block font-display text-sm font-semibold text-slate-900 dark:text-slate-100"
+                  >
+                    Your Profile Name (Unique ID)
+                  </label>
                 <div className="flex items-center gap-2">
                   <input
                     id="user-display-name"
@@ -455,6 +522,7 @@ export function SettingsModal({
                     Each person has a unique name used as their chat ID.
                   </p>
                 )}
+                </div>
               </div>
 
               <div className="space-y-2">

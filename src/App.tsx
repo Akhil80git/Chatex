@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Camera,
   Check,
   KeyRound,
   Languages,
@@ -47,6 +48,7 @@ import {
   getStoredMessages,
   getStoredTheme,
   getStoredTranslationMode,
+  getStoredUserAvatar,
   getStoredUserName,
   normalizeProfileId,
   removeStoredMessages,
@@ -62,8 +64,10 @@ import {
   setStoredChatTextStyle,
   setStoredTheme,
   setStoredTranslationMode,
+  setStoredUserAvatar,
   setStoredUserName,
 } from './lib/storage';
+import { compressAvatarFile, sanitizeAvatarUrl } from './lib/imageUtils';
 import {
   checkProfileNameAvailability,
   ensureGlobalDirectoryConnected,
@@ -126,6 +130,7 @@ export default function App() {
   const [apiKey, setApiKey] = useState<string>(() => getStoredApiKey());
   const [activeModel, setActiveModel] = useState<string>(() => getStoredActiveModel());
   const [userName, setUserName] = useState<string>(() => getStoredUserName());
+  const [userAvatar, setUserAvatar] = useState<string>(() => getStoredUserAvatar());
   const [clientId, setClientId] = useState<string>(() => getOrCreateLocalPeerId());
   const [tabId] = useState<string>(() => getOrCreateSessionTabId());
 
@@ -159,6 +164,8 @@ export default function App() {
 
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState('');
+  const [profileAvatarInput, setProfileAvatarInput] = useState('');
+  const [profilePhotoError, setProfilePhotoError] = useState('');
   const [profileNameCheck, setProfileNameCheck] = useState<{
     status: 'idle' | 'checking' | 'available' | 'taken';
     text?: string;
@@ -167,6 +174,8 @@ export default function App() {
 
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !getStoredUserName().trim());
   const [onboardingName, setOnboardingName] = useState('');
+  const [onboardingAvatar, setOnboardingAvatar] = useState('');
+  const [onboardingPhotoError, setOnboardingPhotoError] = useState('');
   const [onboardingCheck, setOnboardingCheck] = useState<{
     status: 'idle' | 'checking' | 'available' | 'taken';
     text?: string;
@@ -190,6 +199,7 @@ export default function App() {
   const [editingCompanion, setEditingCompanion] = useState<Companion | null>(null);
   const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const [emojiSendMode, setEmojiSendMode] = useState<'big' | 'insert'>('big');
 
@@ -198,6 +208,8 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const emojiPickerRef = useRef<HTMLFormElement | null>(null);
+  const profileAvatarFileRef = useRef<HTMLInputElement | null>(null);
+  const onboardingAvatarFileRef = useRef<HTMLInputElement | null>(null);
   const p2pRef = useRef<P2PMeshSession | null>(null);
 
   const translationModeRef = useRef(translationMode);
@@ -284,7 +296,7 @@ export default function App() {
         languageStyle: 'hinglish',
         vibe: 'Peer chat',
         bio: '',
-        avatarUrl: '',
+        avatarUrl: sanitizeAvatarUrl(draftPeer.avatarUrl),
         createdAt: Date.now(),
         kind: 'p2p',
         peerId: draftPeer.peerId,
@@ -420,47 +432,102 @@ export default function App() {
     [triggerBackToList]
   );
 
-  const upsertP2PCompanion = useCallback((peerUserId: string, peerName: string): Companion => {
-    const cleanPeerId = normalizeProfileId(peerUserId || peerName);
-    const targetId = `p2p-${cleanPeerId}`;
-    const existing = companionsRef.current.find(
-      (c) => c.id === targetId || (c.kind === 'p2p' && c.peerId === cleanPeerId)
-    );
-    if (existing) {
-      if (peerName && existing.name !== peerName) {
-        const updated = companionsRef.current.map((c) =>
-          c.id === existing.id ? { ...c, name: peerName } : c
-        );
-        companionsRef.current = updated;
-        setCompanions(updated);
-        saveStoredCompanions(updated);
-        return { ...existing, name: peerName };
+  const upsertP2PCompanion = useCallback(
+    (peerUserId: string, peerName: string, peerAvatar?: string): Companion => {
+      const cleanPeerId = normalizeProfileId(peerUserId || peerName);
+      const cleanAvatar = sanitizeAvatarUrl(peerAvatar);
+      const targetId = `p2p-${cleanPeerId}`;
+      const existing = companionsRef.current.find(
+        (c) => c.id === targetId || (c.kind === 'p2p' && c.peerId === cleanPeerId)
+      );
+      if (existing) {
+        const nextName = peerName || existing.name;
+        const nextAvatar = peerAvatar !== undefined ? cleanAvatar : existing.avatarUrl;
+        if (existing.name !== nextName || existing.avatarUrl !== nextAvatar) {
+          const updated = companionsRef.current.map((c) =>
+            c.id === existing.id ? { ...c, name: nextName, avatarUrl: nextAvatar } : c
+          );
+          companionsRef.current = updated;
+          setCompanions(updated);
+          saveStoredCompanions(updated);
+          return { ...existing, name: nextName, avatarUrl: nextAvatar };
+        }
+        return existing;
       }
-      return existing;
-    }
 
-    const created: Companion = {
-      id: targetId,
-      name: peerName || 'Friend',
-      gender: 'female',
-      languageStyle: 'hinglish',
-      vibe: 'Direct chat',
-      bio: '',
-      avatarUrl: '',
-      createdAt: Date.now(),
-      kind: 'p2p',
-      peerId: cleanPeerId,
-    };
-    const nextList = [created, ...companionsRef.current];
-    companionsRef.current = nextList;
-    setCompanions(nextList);
-    saveStoredCompanions(nextList);
-    return created;
-  }, []);
+      const created: Companion = {
+        id: targetId,
+        name: peerName || 'Friend',
+        gender: 'female',
+        languageStyle: 'hinglish',
+        vibe: 'Direct chat',
+        bio: '',
+        avatarUrl: cleanAvatar,
+        createdAt: Date.now(),
+        kind: 'p2p',
+        peerId: cleanPeerId,
+      };
+      const nextList = [created, ...companionsRef.current];
+      companionsRef.current = nextList;
+      setCompanions(nextList);
+      saveStoredCompanions(nextList);
+      return created;
+    },
+    []
+  );
 
   const handleIncomingP2PPacket = useCallback(
     async (packet: P2PChatPacket) => {
-      const sender = upsertP2PCompanion(packet.fromUserId, packet.fromName);
+      const cleanSenderId = normalizeProfileId(packet.fromUserId || packet.fromName);
+      const targetChatId = `p2p-${cleanSenderId}`;
+      const existingPeer = companionsRef.current.find(
+        (c) => c.id === targetChatId || (c.kind === 'p2p' && c.peerId === cleanSenderId)
+      );
+
+      if (packet.kind === 'delete-message' && packet.targetMessageId) {
+        if (!existingPeer) return;
+        const msgIdToRemove = packet.targetMessageId;
+        let removed = false;
+        setMessagesByCompanion((prev) => {
+          const list = prev[existingPeer.id] || [];
+          const next = list.filter((m) => m.id !== msgIdToRemove);
+          if (next.length === list.length) return prev;
+          removed = true;
+          saveStoredMessages(existingPeer.id, next);
+          return { ...prev, [existingPeer.id]: next };
+        });
+        setSelectedMessageId((prev) => (prev === msgIdToRemove ? null : prev));
+        if (removed) {
+          setUnreadCounts((prev) => {
+            const count = prev[existingPeer.id] || 0;
+            if (count <= 1) {
+              const next = { ...prev };
+              delete next[existingPeer.id];
+              return next;
+            }
+            return { ...prev, [existingPeer.id]: count - 1 };
+          });
+        }
+        return;
+      }
+
+      if (packet.kind === 'clear-chat') {
+        if (!existingPeer) return;
+        setMessagesByCompanion((prev) => {
+          saveStoredMessages(existingPeer.id, []);
+          return { ...prev, [existingPeer.id]: [] };
+        });
+        setSelectedMessageId(null);
+        setUnreadCounts((prev) => {
+          if (!prev[existingPeer.id]) return prev;
+          const next = { ...prev };
+          delete next[existingPeer.id];
+          return next;
+        });
+        return;
+      }
+
+      const sender = upsertP2PCompanion(packet.fromUserId, packet.fromName, packet.fromAvatar);
       const mode =
         chatTranslationOverridesRef.current[sender.id] ?? translationModeRef.current;
       let displayText = packet.text;
@@ -579,38 +646,51 @@ export default function App() {
     }
 
     if (p2pRef.current) {
-      p2pRef.current.updateName(userName.trim());
+      p2pRef.current.updateProfile(userName.trim(), userAvatar);
       return;
     }
+
+    const syncPeersIntoCompanions = (peers: OnlinePeer[]) => {
+      let changed = false;
+      const updated = companionsRef.current.map((c) => {
+        if (c.kind !== 'p2p') return c;
+        const match = peers.find((p) => (p.userId || p.peerId) === c.peerId);
+        if (!match) return c;
+        const nextName = match.name || c.name;
+        const nextAvatar =
+          match.avatarUrl !== undefined ? sanitizeAvatarUrl(match.avatarUrl) : c.avatarUrl;
+        if (c.name !== nextName || c.avatarUrl !== nextAvatar) {
+          changed = true;
+          return { ...c, name: nextName, avatarUrl: nextAvatar };
+        }
+        return c;
+      });
+      if (changed) {
+        companionsRef.current = updated;
+        setCompanions(updated);
+        saveStoredCompanions(updated);
+      }
+    };
 
     const session = new P2PMeshSession({
       clientId,
       tabId,
       userName: userName.trim(),
+      avatarUrl: userAvatar,
       onOnlinePeersChange: (peers) => {
         setOnlinePeers(peers);
-        for (const p of peers) {
-          const match = companionsRef.current.find(
-            (c) => c.kind === 'p2p' && c.peerId === (p.userId || p.peerId) && c.name !== p.name
-          );
-          if (match) {
-            const updated = companionsRef.current.map((c) =>
-              c.id === match.id ? { ...c, name: p.name } : c
-            );
-            companionsRef.current = updated;
-            setCompanions(updated);
-            saveStoredCompanions(updated);
-          }
-        }
+        syncPeersIntoCompanions(peers);
       },
       onDirectoryPeersChange: (peers) => {
         setDirectoryPeers(peers);
+        syncPeersIntoCompanions(peers);
       },
       onIncomingMessage: (packet) => {
         void handleIncomingP2PPacket(packet);
       },
       onNameConflict: (errorMsg) => {
         setOnboardingName(userName);
+        setOnboardingAvatar(userAvatar);
         setOnboardingCheck({ status: 'taken', text: errorMsg });
         setUserName('');
         setStoredUserName('');
@@ -625,7 +705,7 @@ export default function App() {
         p2pRef.current = null;
       }
     };
-  }, [clientId, tabId, userName, handleIncomingP2PPacket]);
+  }, [clientId, tabId, userName, userAvatar, handleIncomingP2PPacket]);
 
   const fetchModels = useCallback(
     async (overrideKey?: string) => {
@@ -674,6 +754,7 @@ export default function App() {
 
   useEffect(() => {
     setConfirmClearChat(false);
+    setSelectedMessageId(null);
     setIsChatMenuOpen(false);
     setIsEmojiPickerOpen(false);
   }, [activeCompanion.id]);
@@ -731,18 +812,36 @@ export default function App() {
   };
 
   const handleSaveUserName = async (
-    nextName: string
+    nextName: string,
+    avatarOverride?: string
   ): Promise<{ ok: boolean; error?: string }> => {
     const trimmed = nextName.trim().replace(/\s+/g, ' ');
     if (!trimmed) return { ok: false, error: 'Name cannot be empty.' };
-    const reg = await registerProfileName(trimmed, clientId);
+    const finalAvatar =
+      avatarOverride !== undefined ? sanitizeAvatarUrl(avatarOverride) : userAvatar;
+    const reg = await registerProfileName(trimmed, clientId, finalAvatar);
     if (!reg.ok) {
       return { ok: false, error: reg.error || 'This name already exists.' };
     }
     const finalName = reg.name || trimmed;
     setUserName(finalName);
     setStoredUserName(finalName);
+    if (avatarOverride !== undefined) {
+      setUserAvatar(finalAvatar);
+      setStoredUserAvatar(finalAvatar);
+    }
+    p2pRef.current?.updateProfile(finalName, finalAvatar);
     return { ok: true };
+  };
+
+  const handleChangeUserAvatar = (nextAvatar: string) => {
+    const clean = sanitizeAvatarUrl(nextAvatar);
+    setUserAvatar(clean);
+    setStoredUserAvatar(clean);
+    if (userName.trim()) {
+      p2pRef.current?.updateProfile(userName.trim(), clean);
+      void registerProfileName(userName.trim(), clientId, clean);
+    }
   };
 
   const handleSaveProfileModal = async (e: React.FormEvent) => {
@@ -752,11 +851,12 @@ export default function App() {
     if (normalizeProfileId(trimmed) === normalizeProfileId(userName)) {
       setUserName(trimmed);
       setStoredUserName(trimmed);
+      handleChangeUserAvatar(profileAvatarInput);
       closeModalCleanly('profile', () => setIsProfileModalOpen(false));
       return;
     }
     setIsSavingProfile(true);
-    const res = await handleSaveUserName(trimmed);
+    const res = await handleSaveUserName(trimmed, profileAvatarInput);
     setIsSavingProfile(false);
     if (!res.ok) {
       setProfileNameCheck({
@@ -773,7 +873,7 @@ export default function App() {
     const trimmed = onboardingName.trim().replace(/\s+/g, ' ');
     if (!trimmed || isRegisteringOnboarding) return;
     setIsRegisteringOnboarding(true);
-    const res = await handleSaveUserName(trimmed);
+    const res = await handleSaveUserName(trimmed, onboardingAvatar);
     setIsRegisteringOnboarding(false);
     if (!res.ok) {
       setOnboardingCheck({
@@ -865,6 +965,32 @@ export default function App() {
     }
   };
 
+  const handleDeleteSingleMessage = (msg: ChatMessage) => {
+    const chatId = activeCompanion.id;
+    setMessagesByCompanion((prev) => {
+      const existing = prev[chatId] || [];
+      const next = existing.filter((m) => m.id !== msg.id);
+      saveStoredMessages(chatId, next);
+      return { ...prev, [chatId]: next };
+    });
+    setSelectedMessageId(null);
+
+    if (activeCompanion.kind === 'p2p' && activeCompanion.peerId && !msg.isError) {
+      const targetUserId = normalizeProfileId(activeCompanion.peerId || activeCompanion.name);
+      const myUserId = normalizeProfileId(userName) || clientId;
+      const packet: P2PChatPacket = {
+        kind: 'delete-message',
+        messageId: `del-${myUserId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        targetMessageId: msg.id,
+        fromUserId: myUserId,
+        fromName: userName.trim() || 'Friend',
+        text: '',
+        timestamp: Date.now(),
+      };
+      void p2pRef.current?.sendSyncPacket(targetUserId, packet);
+    }
+  };
+
   const handleClearCurrentChat = () => {
     if (activeCompanion.kind === 'p2p') {
       setMessagesByCompanion((prev) => ({
@@ -872,6 +998,19 @@ export default function App() {
         [activeCompanion.id]: [],
       }));
       saveStoredMessages(activeCompanion.id, []);
+      if (activeCompanion.peerId) {
+        const targetUserId = normalizeProfileId(activeCompanion.peerId || activeCompanion.name);
+        const myUserId = normalizeProfileId(userName) || clientId;
+        const packet: P2PChatPacket = {
+          kind: 'clear-chat',
+          messageId: `clr-${myUserId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fromUserId: myUserId,
+          fromName: userName.trim() || 'Friend',
+          text: '',
+          timestamp: Date.now(),
+        };
+        void p2pRef.current?.sendSyncPacket(targetUserId, packet);
+      }
     } else {
       const fresh = getInitialMessagesForCompanion(activeCompanion);
       setMessagesByCompanion((prev) => ({
@@ -880,6 +1019,7 @@ export default function App() {
       }));
       saveStoredMessages(activeCompanion.id, fresh);
     }
+    setSelectedMessageId(null);
     setConfirmClearChat(false);
   };
 
@@ -913,7 +1053,11 @@ export default function App() {
     // Handle P2P Peer Message
     if (activeCompanion.kind === 'p2p' && activeCompanion.peerId) {
       const targetUserId = normalizeProfileId(activeCompanion.peerId || activeCompanion.name);
-      const promoted = upsertP2PCompanion(targetUserId, activeCompanion.name);
+      const promoted = upsertP2PCompanion(
+        targetUserId,
+        activeCompanion.name,
+        activeCompanion.avatarUrl
+      );
       setDraftPeer(null);
       setActiveCompanionId(promoted.id);
       setStoredActiveCompanionId(promoted.id);
@@ -942,6 +1086,7 @@ export default function App() {
         messageId,
         fromUserId: myUserId,
         fromName: userName.trim() || 'Friend',
+        fromAvatar: userAvatar,
         text: outgoingText,
         timestamp: now,
       };
@@ -1309,6 +1454,8 @@ export default function App() {
               type="button"
               onClick={() => {
                 setProfileNameInput(userName);
+                setProfileAvatarInput(userAvatar);
+                setProfilePhotoError('');
                 setIsProfileModalOpen(true);
                 openModalWithHistory('profile');
               }}
@@ -1316,7 +1463,7 @@ export default function App() {
               title={userName.trim() ? `${userName.trim()} — Edit profile` : 'Tap to set your name'}
               aria-label="Edit your profile"
             >
-              <Avatar name={userName || 'You'} size="sm" />
+              <Avatar src={userAvatar} name={userName || 'You'} size="sm" />
               {userName.trim() && (
                 <span
                   className="absolute right-1 bottom-1 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 dark:border-[#121821]"
@@ -1527,7 +1674,7 @@ export default function App() {
                       className="flex min-h-[68px] w-full items-center gap-3.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-slate-50 active:bg-slate-100 dark:hover:bg-slate-800/40 dark:active:bg-slate-800/80"
                     >
                       <div className="relative shrink-0">
-                        <Avatar name={peer.name} size="md" />
+                        <Avatar src={peer.avatarUrl} name={peer.name} size="md" />
                         {peerOnline && (
                           <span
                             className="absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-500 dark:border-[#121821]"
@@ -1780,7 +1927,7 @@ export default function App() {
                 {confirmClearChat ? (
                   <div className="border-t border-slate-100 px-3 py-2 dark:border-slate-800">
                     <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-                      Clear all messages?
+                      {isP2PChat ? 'Delete chat for both people?' : 'Clear all messages?'}
                     </p>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1849,10 +1996,36 @@ export default function App() {
                         ? 'text-[46px] sm:text-[52px] leading-snug'
                         : 'text-[38px] sm:text-[42px] leading-snug';
 
+              const isSelected = selectedMessageId === msg.id;
+
+              const deleteActionButton = !msg.isError ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteSingleMessage(msg);
+                  }}
+                  title={isP2PChat ? 'Delete for both' : 'Delete message'}
+                  aria-label={isP2PChat ? 'Delete message for both' : 'Delete message'}
+                  className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/95 text-rose-600 shadow-xs transition-all hover:bg-rose-50 active:scale-90 dark:border-slate-700 dark:bg-[#171F2B]/95 dark:text-rose-400 dark:hover:bg-rose-950/50 ${
+                    isSelected
+                      ? 'scale-100 opacity-100'
+                      : 'pointer-events-none scale-90 opacity-0 group-hover:pointer-events-auto group-hover:scale-100 group-hover:opacity-100'
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              ) : null;
+
               return (
                 <div
                   key={msg.id}
-                  className={`flex items-end gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}
+                  onClick={() => {
+                    if (!msg.isError) {
+                      setSelectedMessageId((prev) => (prev === msg.id ? null : msg.id));
+                    }
+                  }}
+                  className={`group flex items-end gap-1.5 sm:gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   {!isUser && (
                     <Avatar
@@ -1863,9 +2036,11 @@ export default function App() {
                     />
                   )}
 
+                  {isUser && deleteActionButton}
+
                   {emojiOnlyCount > 0 ? (
                     <div
-                      className={`animate-emoji-pop flex max-w-[88%] flex-col py-1 sm:max-w-[70%] ${
+                      className={`animate-emoji-pop flex max-w-[82%] cursor-pointer flex-col py-1 sm:max-w-[70%] ${
                         isUser ? 'items-end' : 'items-start'
                       }`}
                     >
@@ -1878,13 +2053,15 @@ export default function App() {
                     </div>
                   ) : (
                     <div
-                      className={`max-w-[82%] rounded-2xl px-3.5 py-1.5 sm:max-w-[62%] ${textSizeClass} ${
+                      className={`max-w-[78%] rounded-2xl px-3.5 py-1.5 sm:max-w-[62%] ${textSizeClass} ${
+                        !msg.isError ? 'cursor-pointer' : ''
+                      } ${
                         msg.isError
                           ? 'border border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200'
                           : isUser
                             ? 'rounded-tr-xs bg-teal-700 text-white shadow-xs dark:bg-teal-600'
                             : 'rounded-tl-xs border border-slate-200/80 bg-white/95 text-slate-800 shadow-xs backdrop-blur-xs dark:border-slate-800 dark:bg-[#171F2B]/95 dark:text-slate-100'
-                      }`}
+                      } ${isSelected ? 'ring-2 ring-rose-500/45' : ''}`}
                     >
                       <p className={`whitespace-pre-wrap break-words ${activeTextStyleClass}`}>
                         {msg.text}
@@ -1894,7 +2071,10 @@ export default function App() {
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={handleRetryLast}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRetryLast();
+                            }}
                             className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-800"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
@@ -1916,6 +2096,8 @@ export default function App() {
                       </div>
                     </div>
                   )}
+
+                  {!isUser && deleteActionButton}
                 </div>
               );
             })}
@@ -2055,6 +2237,8 @@ export default function App() {
         keyStatus={keyStatus}
         onRefreshModels={fetchModels}
         userName={userName}
+        userAvatar={userAvatar}
+        onChangeUserAvatar={handleChangeUserAvatar}
         clientId={clientId}
         onSaveUserName={handleSaveUserName}
         theme={theme}
@@ -2096,7 +2280,21 @@ export default function App() {
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <Avatar name={profileNameInput.trim() || userName || 'You'} size="md" />
+                <button
+                  type="button"
+                  onClick={() => profileAvatarFileRef.current?.click()}
+                  className="relative shrink-0 rounded-full focus:outline-none"
+                  title="Upload profile photo"
+                >
+                  <Avatar
+                    src={profileAvatarInput}
+                    name={profileNameInput.trim() || userName || 'You'}
+                    size="lg"
+                  />
+                  <span className="absolute -right-0.5 -bottom-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-teal-700 text-white dark:border-[#121821] dark:bg-teal-600">
+                    <Camera className="h-3 w-3" />
+                  </span>
+                </button>
                 <div>
                   <h2
                     id="edit-profile-title"
@@ -2105,9 +2303,50 @@ export default function App() {
                     Your Profile
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Your unique profile name works as your ID
+                    Tap photo to change · visible to everyone you chat with
                   </p>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => profileAvatarFileRef.current?.click()}
+                      className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+                    >
+                      {profileAvatarInput ? 'Change photo' : 'Upload photo'}
+                    </button>
+                    {profileAvatarInput && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileAvatarInput('');
+                          setProfilePhotoError('');
+                        }}
+                        className="text-xs font-medium text-rose-600 hover:underline dark:text-rose-400"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
                 </div>
+                <input
+                  ref={profileAvatarFileRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setProfilePhotoError('');
+                    try {
+                      const compressed = await compressAvatarFile(file, 180);
+                      setProfileAvatarInput(compressed);
+                    } catch (err) {
+                      setProfilePhotoError(
+                        err instanceof Error ? err.message : 'Failed to load photo.'
+                      );
+                    }
+                  }}
+                />
               </div>
               <button
                 type="button"
@@ -2118,6 +2357,12 @@ export default function App() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {profilePhotoError && (
+              <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                {profilePhotoError}
+              </p>
+            )}
 
             <div className="space-y-1.5">
               <label
@@ -2180,7 +2425,10 @@ export default function App() {
                   setClientId(nextCid);
                   setUserName('');
                   setStoredUserName('');
+                  setUserAvatar('');
+                  setStoredUserAvatar('');
                   setOnboardingName('');
+                  setOnboardingAvatar('');
                   setOnboardingCheck({ status: 'idle' });
                   closeModalCleanly('profile', () => setIsProfileModalOpen(false));
                   setShowOnboarding(true);
@@ -2205,17 +2453,55 @@ export default function App() {
             onSubmit={handleCompleteOnboarding}
             className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#121821]"
           >
-            <div>
-              <h2
-                id="onboarding-title"
-                className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100"
+            <div className="flex items-center gap-3.5">
+              <button
+                type="button"
+                onClick={() => onboardingAvatarFileRef.current?.click()}
+                className="relative shrink-0 rounded-full focus:outline-none"
+                title="Add profile photo"
               >
-                Create Your Profile
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                Choose a unique name. It acts as your ID so anyone online can find and chat with you.
-              </p>
+                <Avatar src={onboardingAvatar} name={onboardingName.trim() || 'You'} size="lg" />
+                <span className="absolute -right-0.5 -bottom-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-teal-700 text-white dark:border-[#121821] dark:bg-teal-600">
+                  <Camera className="h-3 w-3" />
+                </span>
+              </button>
+              <div>
+                <h2
+                  id="onboarding-title"
+                  className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  Create Your Profile
+                </h2>
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  Pick a photo (optional) and a unique name so friends can recognize and chat with you.
+                </p>
+              </div>
+              <input
+                ref={onboardingAvatarFileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setOnboardingPhotoError('');
+                  try {
+                    const compressed = await compressAvatarFile(file, 180);
+                    setOnboardingAvatar(compressed);
+                  } catch (err) {
+                    setOnboardingPhotoError(
+                      err instanceof Error ? err.message : 'Failed to load photo.'
+                    );
+                  }
+                }}
+              />
             </div>
+            {onboardingPhotoError && (
+              <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                {onboardingPhotoError}
+              </p>
+            )}
 
             <div className="space-y-1.5">
               <label

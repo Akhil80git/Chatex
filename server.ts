@@ -692,9 +692,25 @@ async function startServer() {
   });
 
   // Ephemeral in-memory P2P profile registry, WebSocket + WebRTC signaling, and HTTP fallback
+  const sanitizeServerAvatar = (raw: unknown): string | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.length > 48_000) return undefined;
+    if (
+      trimmed.startsWith('data:image/jpeg;base64,') ||
+      trimmed.startsWith('data:image/png;base64,') ||
+      trimmed.startsWith('data:image/webp;base64,')
+    ) {
+      return trimmed;
+    }
+    return undefined;
+  };
+
   interface RegisteredProfile {
     userId: string;
     name: string;
+    avatarUrl?: string;
     ownerClientId: string;
     registeredAt: number;
     lastSeenAt: number;
@@ -704,6 +720,7 @@ async function startServer() {
     tabId: string;
     userId: string;
     name: string;
+    avatarUrl?: string;
     clientId: string;
     ws: WebSocket;
     joinedAt: number;
@@ -714,6 +731,7 @@ async function startServer() {
     tabId: string;
     userId: string;
     name: string;
+    avatarUrl?: string;
     clientId: string;
     joinedAt: number;
     lastSeenAt: number;
@@ -723,11 +741,35 @@ async function startServer() {
   const registeredProfiles = new Map<string, RegisteredProfile>();
   const wsSessions = new Map<string, WsSession>();
   const httpSessions = new Map<string, HttpSession>();
+  const pendingControlPackets = new Map<string, unknown[]>();
+
+  const isDeleteControlPacket = (pkt: unknown): boolean => {
+    if (!pkt || typeof pkt !== 'object') return false;
+    const kind = (pkt as { kind?: string }).kind;
+    return kind === 'delete-message' || kind === 'clear-chat';
+  };
+
+  const enqueueControlPacket = (toUserId: string, messageObj: unknown) => {
+    const targetId = normalizeProfileId(toUserId);
+    if (!targetId) return;
+    const list = pendingControlPackets.get(targetId) || [];
+    list.push(messageObj);
+    pendingControlPackets.set(targetId, list.slice(-100));
+  };
+
+  const drainControlPackets = (userId: string): unknown[] => {
+    const targetId = normalizeProfileId(userId);
+    const queued = pendingControlPackets.get(targetId);
+    if (!queued || queued.length === 0) return [];
+    pendingControlPackets.delete(targetId);
+    return queued;
+  };
 
   const claimProfileName = (
     rawName: string,
-    clientId: string
-  ): { ok: true; userId: string; name: string } | { ok: false; error: string } => {
+    clientId: string,
+    rawAvatar?: unknown
+  ): { ok: true; userId: string; name: string; avatarUrl: string } | { ok: false; error: string } => {
     const cleanName = rawName.trim().replace(/\s+/g, ' ');
     if (cleanName.length < 2) {
       return { ok: false, error: 'Name must be at least 2 characters.' };
@@ -744,36 +786,49 @@ async function startServer() {
       };
     }
 
+    let previousAvatar = existing?.avatarUrl || '';
     // Release any previous profile owned by this same clientId
     for (const [prevId, profile] of registeredProfiles.entries()) {
       if (profile.ownerClientId === clientId && prevId !== userId) {
+        if (!previousAvatar && profile.avatarUrl) {
+          previousAvatar = profile.avatarUrl;
+        }
         registeredProfiles.delete(prevId);
       }
     }
+
+    const sanitizedAvatar = sanitizeServerAvatar(rawAvatar);
+    const nextAvatar = sanitizedAvatar !== undefined ? sanitizedAvatar : previousAvatar;
 
     const now = Date.now();
     registeredProfiles.set(userId, {
       userId,
       name: cleanName,
+      avatarUrl: nextAvatar,
       ownerClientId: clientId,
       registeredAt: existing?.registeredAt || now,
       lastSeenAt: now,
     });
 
-    return { ok: true, userId, name: cleanName };
+    return { ok: true, userId, name: cleanName, avatarUrl: nextAvatar };
   };
 
   const getOnlineUsersList = () => {
     const now = Date.now();
-    const byUserId = new Map<string, { peerId: string; userId: string; name: string; joinedAt: number }>();
+    const byUserId = new Map<
+      string,
+      { peerId: string; userId: string; name: string; avatarUrl?: string; joinedAt: number }
+    >();
 
     for (const session of wsSessions.values()) {
       if (session.ws.readyState === WebSocket.OPEN && session.userId) {
         if (!byUserId.has(session.userId)) {
+          const profAvatar = registeredProfiles.get(session.userId)?.avatarUrl;
           byUserId.set(session.userId, {
             peerId: session.userId,
             userId: session.userId,
             name: session.name,
+            avatarUrl: session.avatarUrl ?? profAvatar ?? '',
             joinedAt: session.joinedAt,
           });
         }
@@ -786,10 +841,12 @@ async function startServer() {
         continue;
       }
       if (!byUserId.has(session.userId)) {
+        const profAvatar = registeredProfiles.get(session.userId)?.avatarUrl;
         byUserId.set(session.userId, {
           peerId: session.userId,
           userId: session.userId,
           name: session.name,
+          avatarUrl: session.avatarUrl ?? profAvatar ?? '',
           joinedAt: session.joinedAt,
         });
       }
@@ -871,15 +928,19 @@ async function startServer() {
     });
   });
 
-  // Register or rename unique profile name
+  // Register or rename unique profile name & avatar
   app.post('/api/p2p/register', (req: Request, res: Response) => {
-    const { name, clientId } = req.body as { name?: string; clientId?: string };
+    const { name, clientId, avatarUrl } = req.body as {
+      name?: string;
+      clientId?: string;
+      avatarUrl?: string;
+    };
     if (!name?.trim() || !clientId?.trim()) {
       res.status(400).json({ error: 'Name and clientId are required.' });
       return;
     }
 
-    const result = claimProfileName(name, clientId.trim());
+    const result = claimProfileName(name, clientId.trim(), avatarUrl);
     if (result.ok === false) {
       res.status(409).json({ available: false, error: result.error });
       return;
@@ -890,12 +951,14 @@ async function startServer() {
       if (session.clientId === clientId.trim()) {
         session.userId = result.userId;
         session.name = result.name;
+        session.avatarUrl = result.avatarUrl;
       }
     }
     for (const session of httpSessions.values()) {
       if (session.clientId === clientId.trim()) {
         session.userId = result.userId;
         session.name = result.name;
+        session.avatarUrl = result.avatarUrl;
       }
     }
 
@@ -905,6 +968,7 @@ async function startServer() {
       available: true,
       userId: result.userId,
       name: result.name,
+      avatarUrl: result.avatarUrl,
       peers: getOnlineUsersList(),
     });
   });
@@ -919,10 +983,11 @@ async function startServer() {
 
   // HTTP heartbeat + message inbox fallback (ensures 100% reliability even if WS is interrupted)
   app.post('/api/p2p/heartbeat', (req: Request, res: Response) => {
-    const { name, clientId, tabId } = req.body as {
+    const { name, clientId, tabId, avatarUrl } = req.body as {
       name?: string;
       clientId?: string;
       tabId?: string;
+      avatarUrl?: string;
     };
 
     if (!name?.trim() || !clientId?.trim() || !tabId?.trim()) {
@@ -930,7 +995,7 @@ async function startServer() {
       return;
     }
 
-    const claimed = claimProfileName(name, clientId.trim());
+    const claimed = claimProfileName(name, clientId.trim(), avatarUrl);
     if (claimed.ok === false) {
       res.status(409).json({ error: claimed.error });
       return;
@@ -938,20 +1003,28 @@ async function startServer() {
 
     const existing = httpSessions.get(tabId.trim());
     const now = Date.now();
-    const pendingMessages = existing?.queue ? [...existing.queue] : [];
-    const isNew = !existing || existing.userId !== claimed.userId;
+    const pendingMessages = [
+      ...drainControlPackets(claimed.userId),
+      ...(existing?.queue ? [...existing.queue] : []),
+    ];
+    const isChanged =
+      !existing ||
+      existing.userId !== claimed.userId ||
+      existing.name !== claimed.name ||
+      (existing.avatarUrl || '') !== (claimed.avatarUrl || '');
 
     httpSessions.set(tabId.trim(), {
       tabId: tabId.trim(),
       userId: claimed.userId,
       name: claimed.name,
+      avatarUrl: claimed.avatarUrl,
       clientId: clientId.trim(),
       joinedAt: existing?.joinedAt || now,
       lastSeenAt: now,
       queue: [],
     });
 
-    if (isNew) {
+    if (isChanged) {
       broadcastPeersList();
     }
 
@@ -977,14 +1050,20 @@ async function startServer() {
       return;
     }
 
-    const delivered = deliverToUser(toUserId, {
+    const messageEnvelope = {
       type: 'chat',
       fromUserId,
       fromName: fromName || 'Friend',
       packet: payload,
-    });
+    };
+    const delivered = deliverToUser(toUserId, messageEnvelope);
 
     if (!delivered) {
+      if (isDeleteControlPacket(payload)) {
+        enqueueControlPacket(toUserId, messageEnvelope);
+        res.json({ delivered: false, queued: true });
+        return;
+      }
       res.status(404).json({ error: 'User is currently offline.' });
       return;
     }
@@ -1040,6 +1119,7 @@ async function startServer() {
         const msg = JSON.parse(raw.toString()) as {
           type?: string;
           name?: string;
+          avatarUrl?: string;
           clientId?: string;
           tabId?: string;
           toUserId?: string;
@@ -1048,7 +1128,7 @@ async function startServer() {
         };
 
         if (msg.type === 'join' && msg.name && msg.clientId && msg.tabId) {
-          const claimed = claimProfileName(msg.name, msg.clientId);
+          const claimed = claimProfileName(msg.name, msg.clientId, msg.avatarUrl);
           if (claimed.ok === false) {
             ws.send(JSON.stringify({ type: 'join-error', error: claimed.error }));
             return;
@@ -1059,6 +1139,7 @@ async function startServer() {
             tabId: currentTabId,
             userId: claimed.userId,
             name: claimed.name,
+            avatarUrl: claimed.avatarUrl,
             clientId: msg.clientId,
             ws,
             joinedAt: Date.now(),
@@ -1076,6 +1157,13 @@ async function startServer() {
               peers: getOnlineUsersList(),
             })
           );
+          for (const queuedMsg of drainControlPackets(claimed.userId)) {
+            try {
+              ws.send(JSON.stringify(queuedMsg));
+            } catch {
+              // Ignore closed socket
+            }
+          }
           broadcastPeersList();
           return;
         }
@@ -1103,12 +1191,16 @@ async function startServer() {
         }
 
         if (msg.type === 'chat' && msg.toUserId && msg.packet) {
-          const delivered = deliverToUser(msg.toUserId, {
+          const messageEnvelope = {
             type: 'chat',
             fromUserId: sender.userId,
             fromName: sender.name,
             packet: msg.packet,
-          });
+          };
+          const delivered = deliverToUser(msg.toUserId, messageEnvelope);
+          if (!delivered && isDeleteControlPacket(msg.packet)) {
+            enqueueControlPacket(msg.toUserId, messageEnvelope);
+          }
           ws.send(
             JSON.stringify({
               type: 'chat-ack',

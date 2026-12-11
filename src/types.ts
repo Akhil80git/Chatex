@@ -42,6 +42,7 @@ export interface OnlinePeer {
   peerId: string;
   userId: string;
   name: string;
+  avatarUrl?: string;
   joinedAt: number;
   isOnline?: boolean;
 }

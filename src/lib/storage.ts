@@ -17,6 +17,7 @@ const STORAGE_KEYS = {
   ACTIVE_COMPANION_ID: 'noor_active_companion_id',
   MESSAGES_PREFIX: 'noor_messages_v1_',
   USER_NAME: 'noor_user_name',
+  USER_AVATAR: 'noor_user_avatar',
   PEER_ID: 'noor_p2p_peer_id',
   THEME: 'noor_theme_mode',
   CHAT_BG_THEME: 'noor_chat_bg_theme',
@@ -233,6 +234,27 @@ export function getStoredUserName(): string {
 export function setStoredUserName(name: string): void {
   try {
     localStorage.setItem(STORAGE_KEYS.USER_NAME, name.trim());
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getStoredUserAvatar(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.USER_AVATAR) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredUserAvatar(avatarUrl: string): void {
+  try {
+    const cleaned = avatarUrl.trim();
+    if (cleaned) {
+      localStorage.setItem(STORAGE_KEYS.USER_AVATAR, cleaned);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.USER_AVATAR);
+    }
   } catch {
     // Ignore storage quota errors
   }
