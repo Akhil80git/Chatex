@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="chatexBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D9488" />
+      <stop offset="100%" stop-color="#0F766E" />
+    </linearGradient>
+    <linearGradient id="chatexGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#0F766E" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#chatexBg)" />
+  <rect width="512" height="512" rx="116" fill="url(#chatexGlow)" />
+  <!-- Sleek chat bubble with soft bottom-left tail -->
+  <path
+    d="M256 108C164.3 108 92 171.6 92 250c0 34.4 13.8 66 36.8 90.6L108 402l68.4-24.8c24.2 9.6 51.1 14.8 79.6 14.8 91.7 0 164-63.6 164-142S347.7 108 256 108z"
+    fill="#FFFFFF"
+  />
+  <!-- Stylized geometric X inside bubble -->
+  <path
+    d="M204 198l104 104M308 198L204 302"
+    stroke="#0F766E"
+    stroke-width="34"
+    stroke-linecap="round"
+  />
+  <!-- Small luminous accent spark -->
+  <circle cx="352" cy="176" r="14" fill="#14B8A6" />
+</svg>
