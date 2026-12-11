@@ -194,6 +194,7 @@ export default function App() {
   const [emojiSendMode, setEmojiSendMode] = useState<'big' | 'insert'>('big');
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const emojiPickerRef = useRef<HTMLFormElement | null>(null);
@@ -230,6 +231,45 @@ export default function App() {
   useEffect(() => {
     mobileViewRef.current = mobileView;
   }, [mobileView]);
+
+  // Adjust only while the mobile soft keyboard is actually open so the chat header stays visible without interfering with normal taps/scroll
+  useEffect(() => {
+    const root = document.documentElement;
+    const clearKeyboardVars = () => {
+      root.style.removeProperty('--kb-height');
+      root.style.removeProperty('--kb-offset');
+    };
+
+    const syncKeyboardViewport = () => {
+      if (window.innerWidth >= 1024) {
+        clearKeyboardVars();
+        return;
+      }
+      const vv = window.visualViewport;
+      if (!vv) {
+        clearKeyboardVars();
+        return;
+      }
+      const heightDiff = window.innerHeight - vv.height;
+      const isKeyboardOpen = vv.height >= 240 && heightDiff > 100;
+      if (!isKeyboardOpen) {
+        clearKeyboardVars();
+        return;
+      }
+      root.style.setProperty('--kb-height', `${Math.round(vv.height)}px`);
+      root.style.setProperty('--kb-offset', `${Math.max(0, Math.round(vv.offsetTop))}px`);
+    };
+
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncKeyboardViewport);
+    window.addEventListener('orientationchange', clearKeyboardVars);
+
+    return () => {
+      vv?.removeEventListener('resize', syncKeyboardViewport);
+      window.removeEventListener('orientationchange', clearKeyboardVars);
+      clearKeyboardVars();
+    };
+  }, []);
 
   const activeCompanion: Companion = useMemo(() => {
     if (draftPeer) {
@@ -1613,16 +1653,16 @@ export default function App() {
             ? { transform: `translate3d(${swipeOffsetX}px, 0, 0)` }
             : undefined
         }
-        className={`fixed inset-0 z-20 flex min-w-0 flex-col lg:static lg:flex-1 lg:translate-x-0 ${activeBgClass} ${
+        className={`fixed inset-x-0 top-0 z-20 flex h-[var(--kb-height,100dvh)] min-w-0 flex-col lg:static lg:h-auto lg:flex-1 lg:translate-x-0 ${activeBgClass} ${
           isSwipingBack ? '' : 'transition-transform duration-200 ease-out'
         } ${
           mobileView === 'chat'
-            ? 'translate-x-0 shadow-2xl lg:shadow-none'
-            : 'translate-x-full pointer-events-none lg:pointer-events-auto'
+            ? 'translate-x-0 visible shadow-2xl lg:shadow-none'
+            : 'translate-x-full invisible pointer-events-none lg:visible lg:pointer-events-auto'
         }`}
       >
-        {/* Chat Header — elevated stacking context so the three-dot menu always opens above messages */}
-        <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2.5 backdrop-blur-md sm:px-5 dark:border-slate-800 dark:bg-[#121821]/95">
+        {/* Chat Header — stays above messages (z-30) and pinned to top when soft keyboard opens */}
+        <header className="relative z-30 flex h-14 shrink-0 translate-y-[var(--kb-offset,0px)] items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-2.5 backdrop-blur-md sm:px-5 lg:translate-y-0 dark:border-slate-800 dark:bg-[#121821]/95">
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
             <button
               type="button"
@@ -1778,7 +1818,10 @@ export default function App() {
         </header>
 
         {/* Messages Thread */}
-        <div className="chat-scroll relative z-0 flex-1 overflow-y-auto px-3 py-3.5 sm:px-6">
+        <div
+          ref={messagesContainerRef}
+          className="chat-scroll relative z-0 flex-1 overflow-y-auto px-3 py-3.5 sm:px-6"
+        >
           <div className="mx-auto flex max-w-3xl flex-col space-y-2">
             {currentMessages.length === 0 && isP2PChat && (
               <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -1797,12 +1840,14 @@ export default function App() {
                     : 'text-[14.5px] leading-normal';
               const bigEmojiSizeClass =
                 emojiOnlyCount === 1
-                  ? 'text-[64px] leading-none'
+                  ? 'text-[108px] sm:text-[124px] leading-[1.02]'
                   : emojiOnlyCount === 2
-                    ? 'text-[50px] leading-none tracking-wide'
+                    ? 'text-[76px] sm:text-[88px] leading-[1.04] tracking-wide'
                     : emojiOnlyCount === 3
-                      ? 'text-[40px] leading-none tracking-wide'
-                      : 'text-[32px] leading-snug';
+                      ? 'text-[58px] sm:text-[66px] leading-[1.06] tracking-wide'
+                      : emojiOnlyCount === 4
+                        ? 'text-[46px] sm:text-[52px] leading-snug'
+                        : 'text-[38px] sm:text-[42px] leading-snug';
 
               return (
                 <div
@@ -1820,11 +1865,11 @@ export default function App() {
 
                   {emojiOnlyCount > 0 ? (
                     <div
-                      className={`animate-emoji-pop flex max-w-[82%] flex-col py-0.5 sm:max-w-[62%] ${
+                      className={`animate-emoji-pop flex max-w-[88%] flex-col py-1 sm:max-w-[70%] ${
                         isUser ? 'items-end' : 'items-start'
                       }`}
                     >
-                      <p className={`select-text break-words drop-shadow-xs ${bigEmojiSizeClass}`}>
+                      <p className={`select-text break-words drop-shadow-md ${bigEmojiSizeClass}`}>
                         {msg.text.trim()}
                       </p>
                       <span className="tabular-nums mt-1 rounded-full bg-white/75 px-1.5 py-0.5 text-[10px] leading-none text-slate-600 shadow-2xs dark:bg-slate-900/70 dark:text-slate-300">
@@ -1946,8 +1991,30 @@ export default function App() {
                   value={input}
                   onChange={handleTextareaChange}
                   onKeyDown={handleComposerKeyDown}
+                  onFocus={() => {
+                    if (window.innerWidth < 1024) {
+                      window.setTimeout(() => {
+                        const vv = window.visualViewport;
+                        if (vv && vv.height >= 240 && window.innerHeight - vv.height > 100) {
+                          document.documentElement.style.setProperty('--kb-height', `${Math.round(vv.height)}px`);
+                          document.documentElement.style.setProperty('--kb-offset', `${Math.max(0, Math.round(vv.offsetTop))}px`);
+                        }
+                        const el = messagesContainerRef.current;
+                        if (el) el.scrollTop = el.scrollHeight;
+                      }, 180);
+                    }
+                  }}
+                  onBlur={() => {
+                    window.setTimeout(() => {
+                      const vv = window.visualViewport;
+                      if (!vv || window.innerHeight - vv.height <= 100) {
+                        document.documentElement.style.removeProperty('--kb-height');
+                        document.documentElement.style.removeProperty('--kb-offset');
+                      }
+                    }, 150);
+                  }}
                   placeholder={`Message ${activeCompanion.name}${placeholderModeHint}...`}
-                  className={`chat-scroll max-h-36 min-h-[42px] flex-1 resize-none bg-transparent py-2.5 pl-1.5 text-[15px] text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 ${activeTextStyleClass}`}
+                  className={`chat-scroll max-h-36 min-h-[42px] flex-1 resize-none bg-transparent py-2.5 pl-1.5 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none sm:text-[15px] dark:text-slate-100 dark:placeholder:text-slate-500 ${activeTextStyleClass}`}
                 />
               </div>
 

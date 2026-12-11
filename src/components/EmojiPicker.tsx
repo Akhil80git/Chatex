@@ -15,9 +15,31 @@ const DAILY_EMOJI_CATEGORIES: EmojiCategory[] = [
     icon: '🔥',
     label: 'Popular',
     emojis: [
-      '❤️', '😂', '🤣', '😍', '🥺', '😭',
-      '🔥', '✨', '😊', '🥰', '😎', '🤔',
-      '😴', '🥳', '🤗', '😌', '🙈', '💯',
+      '😂', '🤣', '💀', '😭', '❤️', '😍',
+      '🥺', '🔥', '✨', '🤡', '😜', '🤪',
+      '😎', '🥰', '😊', '😏', '🫣', '🤭',
+      '🤯', '😤', '🫠', '🫡', '🙈', '💯',
+      '🤔', '😴', '🥳', '🤗', '😌', '👀',
+    ],
+  },
+  {
+    id: 'funny',
+    icon: '🤣',
+    label: 'Funny',
+    emojis: [
+      '😂', '🤣', '💀', '☠️', '🤡', '💩',
+      '😜', '🤪', '😝', '😛', '🤑', '🤠',
+      '😏', '😒', '🙄', '😬', '🤥', '🤓',
+      '🥸', '😎', '🧐', '🤨', '😕', '😵‍💫',
+      '🤯', '🥴', '🤢', '🤮', '🤧', '🥵',
+      '🥶', '😱', '😨', '😰', '😥', '😓',
+      '😤', '😡', '🤬', '😈', '👿', '🫣',
+      '🤭', '🤫', '🫢', '🥱', '😴', '🫠',
+      '🫡', '😶‍🌫️', '🫥', '😵', '😲', '😳',
+      '🙈', '🙉', '🙊', '🐒', '🐸', '🐶',
+      '🐱', '😹', '🙀', '😼', '👻', '👽',
+      '🤖', '🎃', '🤦‍♂️', '🤦‍♀️', '🤷‍♂️', '🤷‍♀️',
+      '💃', '🕺', '👀', '💅', '🍿', '🧠',
     ],
   },
   {
@@ -25,19 +47,11 @@ const DAILY_EMOJI_CATEGORIES: EmojiCategory[] = [
     icon: '❤️‍🔥',
     label: 'Love',
     emojis: [
-      '❤️‍🔥', '😘', '💕', '💖', '💘', '🫶',
-      '🥹', '🌹', '💋', '🫂', '🤍', '🖤',
-      '💓', '😇', '🤩', '💐', '🦋', '💫',
-    ],
-  },
-  {
-    id: 'funny',
-    icon: '😜',
-    label: 'Funny',
-    emojis: [
-      '💀', '🤡', '😜', '🤪', '😏', '🙄',
-      '😤', '🤯', '🫣', '🤭', '😬', '🫠',
-      '🫡', '😈', '👻', '💩', '🤨', '😮‍💨',
+      '❤️', '❤️‍🔥', '😘', '😍', '🥰', '💕',
+      '💖', '💘', '💝', '🫶', '🥹', '🥺',
+      '🌹', '💋', '🫂', '🤗', '🤍', '🖤',
+      '💜', '💓', '💗', '😇', '🤩', '💐',
+      '🦋', '💫', '✨', '🫠', '🫣', '💔',
     ],
   },
   {
@@ -45,9 +59,12 @@ const DAILY_EMOJI_CATEGORIES: EmojiCategory[] = [
     icon: '☕',
     label: 'Daily',
     emojis: [
-      '👍', '🙏', '👋', '☕', '🍕', '🎉',
-      '🎂', '🌙', '☀️', '🎵', '💪', '👏',
-      '🤝', '👌', '🤞', '💔', '👀', '🚀',
+      '👍', '👎', '🙏', '👋', '👏', '🤝',
+      '👌', '🤌', '✌️', '🤞', '🤟', '🤙',
+      '💪', '🫶', '☝️', '👇', '☕', '🍵',
+      '🍕', '🍔', '🍟', '🍦', '🍫', '🎂',
+      '🎉', '🎊', '🎈', '🎁', '🌙', '☀️',
+      '🌧️', '🌈', '🎵', '🎧', '🚀', '⚡',
     ],
   },
 ];
@@ -101,7 +118,7 @@ export function EmojiPicker({
   onChangeSendMode,
   onSelectEmoji,
 }: EmojiPickerProps) {
-  const [activeCategory, setActiveCategory] = useState<EmojiCategoryId>('popular');
+  const [activeCategory, setActiveCategory] = useState<EmojiCategoryId>('funny');
 
   if (!isOpen) return null;
 
@@ -112,7 +129,7 @@ export function EmojiPicker({
     <div
       role="dialog"
       aria-label="Emoji picker"
-      className="absolute bottom-full left-0 z-50 mb-2.5 w-[min(328px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl dark:border-slate-700/90 dark:bg-[#171F2B]"
+      className="absolute bottom-full left-0 z-50 mb-2.5 w-[min(352px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl dark:border-slate-700/90 dark:bg-[#171F2B]"
     >
       {/* Category Tabs + Big Send / Type Switch */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-2.5 py-2 dark:border-slate-800">
@@ -126,13 +143,13 @@ export function EmojiPicker({
                 onClick={() => setActiveCategory(cat.id)}
                 title={cat.label}
                 aria-label={cat.label}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg text-[17px] transition-colors ${
+                className={`flex h-9 items-center gap-1 rounded-lg px-2 text-[18px] transition-colors ${
                   active
                     ? 'bg-teal-700/12 ring-1 ring-teal-600/30 dark:bg-teal-500/20 dark:ring-teal-400/30'
                     : 'opacity-70 hover:bg-slate-100 hover:opacity-100 dark:hover:bg-slate-800'
                 }`}
               >
-                {cat.icon}
+                <span>{cat.icon}</span>
               </button>
             );
           })}
@@ -142,13 +159,13 @@ export function EmojiPicker({
           <button
             type="button"
             onClick={() => onChangeSendMode('big')}
-            className={`rounded-md px-2 py-1 transition-colors ${
+            className={`rounded-md px-2.5 py-1 transition-colors ${
               sendMode === 'big'
                 ? 'bg-teal-700 text-white shadow-2xs dark:bg-teal-600'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            Big
+            Mega
           </button>
           <button
             type="button"
@@ -164,14 +181,14 @@ export function EmojiPicker({
         </div>
       </div>
 
-      {/* Curated Large Emoji Grid */}
-      <div className="grid grid-cols-6 gap-1 p-2.5">
+      {/* Curated Large Scrollable Emoji Grid */}
+      <div className="chat-scroll grid max-h-64 grid-cols-5 gap-1.5 overflow-y-auto p-2.5">
         {current.emojis.map((emoji) => (
           <button
             key={emoji}
             type="button"
             onClick={() => onSelectEmoji(emoji)}
-            className="flex h-11 w-full items-center justify-center rounded-xl text-[28px] leading-none transition-transform duration-100 hover:scale-120 hover:bg-slate-100 active:scale-90 dark:hover:bg-slate-800"
+            className="flex h-13 w-full items-center justify-center rounded-xl text-[34px] leading-none transition-transform duration-100 hover:scale-125 hover:bg-slate-100 active:scale-90 dark:hover:bg-slate-800"
             aria-label={`Emoji ${emoji}`}
           >
             {emoji}
