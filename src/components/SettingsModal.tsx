@@ -658,7 +658,7 @@ export function SettingsModal({
                   Live Chat Language Translation
                 </span>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  100% free built-in translator (no Gemini API key needed). Converts both incoming and outgoing messages.
+                  Smart real-time translation for incoming and outgoing messages across Hindi, English, and Hinglish (uses AI automatically when a Gemini key is added).
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

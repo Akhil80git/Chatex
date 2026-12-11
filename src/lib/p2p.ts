@@ -323,9 +323,10 @@ export async function registerProfileName(
 export async function translateMessageText(
   text: string,
   targetMode: TranslationMode,
-  _apiKey?: string
+  apiKey?: string,
+  recentContext?: string[]
 ): Promise<{ text: string; translated: boolean; error?: string }> {
-  return translateFree(text, targetMode);
+  return translateFree(text, targetMode, { apiKey, recentContext });
 }
 
 interface CreateP2PSessionOptions {

@@ -5,7 +5,11 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, type Content } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type Content } from '@google/genai';
+import {
+  isUntranslatableText,
+  runFreeTranslationPipeline,
+} from './src/lib/translationCore.js';
 
 dotenv.config();
 
@@ -374,320 +378,172 @@ async function startServer() {
     }
   });
 
-  // 100% Free real-time chat message translation (NO Gemini / NO API key required)
-  const FREE_HINGLISH_SET = new Set([
-    'aaj', 'ab', 'abhi', 'accha', 'achha', 'acha', 'agar', 'aap', 'aapka', 'aapki', 'aapke',
-    'aana', 'aaya', 'aayi', 'aaye', 'aao', 'aur', 'baat', 'bahut', 'bata', 'batao', 'bhai',
-    'bhej', 'bhejo', 'bhi', 'bilkul', 'bol', 'bolo', 'chahiye', 'chal', 'chalo', 'chale', 'chai',
-    'dekh', 'dekho', 'din', 'dost', 'ek', 'fir', 'phir', 'gaya', 'gayi', 'gaye', 'ghar', 'ha',
-    'haan', 'hai', 'hain', 'ham', 'hum', 'ho', 'hoga', 'hogi', 'honge', 'hoon', 'hu', 'hua',
-    'hui', 'ja', 'jaa', 'jaana', 'jana', 'jao', 'jaise', 'jab', 'ji', 'ka', 'kaam', 'kab',
-    'kahan', 'kaisa', 'kaise', 'kaisi', 'kal', 'kam', 'kar', 'kare', 'karein', 'karna', 'karo',
-    'karta', 'karti', 'karte', 'ke', 'khana', 'kuch', 'kuchh', 'kya', 'kyon', 'kyu', 'kyunki',
-    'lekin', 'likh', 'likho', 'log', 'mai', 'main', 'mast', 'mat', 'matlab', 'mein', 'me',
-    'mera', 'meri', 'mere', 'mil', 'mila', 'mile', 'mujhe', 'na', 'nahi', 'nhi', 'naam', 'ne',
-    'paani', 'pani', 'par', 'pe', 'pehle', 'pahle', 'pyar', 'pyaar', 'raat', 'raha', 'rahi',
-    'rahe', 'rakho', 'ruk', 'ruko', 'saath', 'sath', 'sab', 'sahi', 'samajh', 'samjhe', 'se',
-    'shaam', 'sham', 'shukriya', 'soch', 'subah', 'sun', 'suno', 'tab', 'tak', 'tera', 'teri',
-    'tere', 'tha', 'thi', 'the', 'theek', 'thik', 'to', 'toh', 'tum', 'tumhara', 'tumhe',
-    'usko', 'usse', 'wah', 'waah', 'wahan', 'wala', 'wali', 'wale', 'woh', 'wo', 'yahan',
-    'yaar', 'yar', 'ye', 'yeh', 'zindagi', 'zyada', 'jyada',
-  ]);
-
-  const srvHasDevanagari = (s: string) => /[\u0900-\u097F]/.test(s);
-  const srvLooksHinglish = (s: string) => {
-    if (srvHasDevanagari(s)) return false;
-    const words = s.toLowerCase().match(/[a-z]+/g) || [];
-    let hits = 0;
-    for (const w of words) if (FREE_HINGLISH_SET.has(w)) hits++;
-    return hits >= 2 || (words.length <= 4 && hits >= 1);
-  };
-
-  const srvGoogleAt = async (q: string, sl: string, tl: 'hi' | 'en'): Promise<string | null> => {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 3500);
-      const url = `https://translate.google.com/translate_a/single?client=at&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(
-        q
-      )}`;
-      const r = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!r.ok) return null;
-      const d = (await r.json()) as unknown[];
-      if (!Array.isArray(d) || !Array.isArray(d[0])) return null;
-      const out = (d[0] as unknown[][])
-        .map((seg) => (typeof seg?.[0] === 'string' ? seg[0] : ''))
-        .join('')
-        .trim();
-      return out || null;
-    } catch {
-      return null;
+  // High-accuracy real-time chat translation:
+  // Uses Gemini 4 Hydrogen (structured JSON) when an API key is available (server env or user key),
+  // and falls back seamlessly to the shared language-aware multi-engine built-in translator.
+  const translationCache = new Map<string, string>();
+  const setCachedTranslation = (key: string, value: string) => {
+    if (translationCache.size >= 500) {
+      const oldestKey = translationCache.keys().next().value;
+      if (oldestKey !== undefined) translationCache.delete(oldestKey);
     }
+    translationCache.set(key, value);
   };
 
-  const srvInputToolsHi = async (q: string): Promise<string | null> => {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 3500);
-      const url = `https://inputtools.google.com/request?text=${encodeURIComponent(
-        q
-      )}&itc=hi-t-i0-und&num=1&cp=0&cs=1&ie=utf-8&oe=utf-8`;
-      const r = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!r.ok) return null;
-      const d = (await r.json()) as unknown[];
-      if (d?.[0] === 'SUCCESS' && Array.isArray(d[1])) {
-        const first = (d[1] as unknown[])[0];
-        if (Array.isArray(first) && Array.isArray(first[1]) && typeof first[1][0] === 'string') {
-          return first[1][0];
-        }
-      }
-      return null;
-    } catch {
-      return null;
+  const buildTranslationSystemPrompt = (targetMode: 'english' | 'hindi' | 'hinglish'): string => {
+    const sharedRules = [
+      'You are a world-class bilingual Hindi, English, and Indian Hinglish chat translator.',
+      'Your ONLY job is to translate the user message inside <message> tags—NEVER reply to it, NEVER answer questions, NEVER censor mild everyday banter, NEVER add quotes, notes, labels, or explanations.',
+      'Handle Indian WhatsApp/SMS texting abbreviations, missing vowels, phonetic spellings, and typos accurately (e.g. kkrh = क्या कर रहे हो / what are you doing, nhi = नहीं / no, bht = बहुत / very, btao = बताओ / tell me, smjh gye = समझ गए / got it, mja aa gya = मज़ा आ गया / that was so much fun, yr = यार / bro, thk h = ठीक है / okay, kuchh bhi = कुछ भी / anything/nonsense, clg = college, msg = message, gm = good morning, gn = good night).',
+      'Preserve the speaker’s exact tone (casual, playful, romantic, emotional, or polite), pronoun formality (तू/तुम/आप), gender cues, punctuation, line breaks, numbers, URLs, emails, @mentions, and ALL emojis exactly.',
+      'Return valid JSON matching the schema: {"translatedText": "..."}.',
+    ];
+
+    if (targetMode === 'hindi') {
+      return [
+        ...sharedRules,
+        'TARGET LANGUAGE: Natural, grammatically accurate, everyday Devanagari Hindi (हिंदी).',
+        'CRITICAL RULE: If the input is English (e.g. "Talk to me", "Call me back", "How to do this?", "I am tired"), TRANSLATE its true meaning into fluent conversational Hindi ("मुझसे बात करो", "मुझे वापस कॉल करो", "यह कैसे करना है?", "मैं थका हुआ हूँ"). NEVER phonetically transliterate English words into Devanagari gibberish (like "टॉक तो में").',
+        'If the input is Roman Hinglish or mixed Hinglish+English (e.g. "kal meeting cancel ho gayi yaar", "मेरा mood off है"), convert the entire message into smooth, idiomatic Devanagari Hindi with accurate spellings and matras ("कल मीटिंग रद्द हो गई यार", "मेरा मूड खराब है").',
+        'If the input is already pure, natural Devanagari Hindi, keep it unchanged (fixing nothing unnecessarily).',
+      ].join('\n');
     }
-  };
 
-  const srvInputToolsWordsMap = async (words: string[]): Promise<Map<string, string>> => {
-    const map = new Map<string, string>();
-    const unique = Array.from(new Set(words.map((w) => w.trim()).filter(Boolean)));
-    if (unique.length === 0) return map;
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 3500);
-      const url = `https://inputtools.google.com/request?text=${encodeURIComponent(
-        unique.join(',')
-      )}&itc=hi-t-i0-und&num=1`;
-      const r = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!r.ok) return map;
-      const d = (await r.json()) as unknown[];
-      if (d?.[0] === 'SUCCESS' && Array.isArray(d[1])) {
-        for (const item of d[1] as unknown[]) {
-          if (Array.isArray(item) && typeof item[0] === 'string' && Array.isArray(item[1]) && typeof item[1][0] === 'string') {
-            map.set(item[0].toLowerCase(), item[1][0]);
-          }
-        }
-      }
-    } catch {
-      // Ignore network error
+    if (targetMode === 'english') {
+      return [
+        ...sharedRules,
+        'TARGET LANGUAGE: Natural, idiomatic, grammatically accurate conversational English.',
+        'Translate Devanagari Hindi, Roman Hinglish, slang, idioms, and mixed Hindi+English sentences into how a fluent speaker would naturally text the exact same thought in English.',
+        'If the input is already completely natural English, return it unchanged.',
+      ].join('\n');
     }
-    return map;
+
+    return [
+      ...sharedRules,
+      'TARGET LANGUAGE: Natural, modern everyday Indian Roman Hinglish (Hindi written cleanly in standard Latin letters as Indians text on WhatsApp—no academic diacritics or macron marks).',
+      'Convert Devanagari Hindi into smooth casual Hinglish (e.g. "मैं बहुत थक गया हूँ, कल बात करते हैं" -> "Main bahut thak gaya hoon, kal baat karte hain").',
+      'Translate pure English into natural casual Hinglish (e.g. "Call me when you get home" -> "Ghar pahunch ke call karna").',
+      'If the input is already natural Roman Hinglish, return it unchanged.',
+    ].join('\n');
   };
 
-  const srvConvertHinglishTokensToDevanagari = async (
+  const translateWithGemini = async (
+    apiKey: string,
     text: string,
-    onlyHinglishWords: boolean
-  ): Promise<string> => {
-    const tokens = text.match(/[a-zA-Z]+/g) || [];
-    const targetWords = onlyHinglishWords
-      ? tokens.filter((w) => FREE_HINGLISH_SET.has(w.toLowerCase()))
-      : tokens;
-    if (targetWords.length === 0) return text;
-    const map = await srvInputToolsWordsMap(targetWords);
-    return text.replace(/[a-zA-Z]+/g, (word) => {
-      const lower = word.toLowerCase();
-      if (onlyHinglishWords && !FREE_HINGLISH_SET.has(lower)) return word;
-      return map.get(lower) || word;
-    });
-  };
+    targetMode: 'english' | 'hindi' | 'hinglish',
+    recentContext: string[]
+  ): Promise<string | null> => {
+    const ai = createAiClient(apiKey);
+    const systemInstruction = buildTranslationSystemPrompt(targetMode);
+    const contextBlock =
+      recentContext.length > 0
+        ? `Recent chat context (use ONLY to disambiguate meaning like tense/gender/kal; do NOT translate this context):\n${recentContext
+            .slice(-3)
+            .map((line, i) => `${i + 1}. ${line.slice(0, 160)}`)
+            .join('\n')}\n\n`
+        : '';
+    const prompt = `${contextBlock}Translate this message to ${targetMode}:\n<message>\n${text}\n</message>`;
 
-  const srvMyMemory = async (q: string, from: 'en' | 'hi', to: 'en' | 'hi'): Promise<string | null> => {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 4000);
-      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(q)}&langpair=${from}|${to}&mt=1`;
-      const r = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!r.ok) return null;
-      const d = (await r.json()) as {
-        responseStatus?: number;
-        responseData?: { translatedText?: string };
-        matches?: Array<{ translation?: string; 'created-by'?: string }>;
-      };
-      if (d.responseStatus !== 200) return null;
-      const candidates = [
-        d.responseData?.translatedText,
-        ...(d.matches || [])
-          .sort((a, b) => (a['created-by'] === 'MT!' ? -1 : b['created-by'] === 'MT!' ? 1 : 0))
-          .map((m) => m.translation),
-      ]
-        .map((s) => s?.trim() || '')
-        .filter(Boolean);
+    const attempts: Array<{ model: string; level: ThinkingLevel }> = [
+      { model: 'gemini-4-hydrogen', level: ThinkingLevel.LOW },
+      { model: 'gemini-3.5-flash-lite', level: ThinkingLevel.MINIMAL },
+    ];
 
-      for (const cand of candidates) {
-        if (to === 'hi' && srvHasDevanagari(cand)) return cand;
-        if (to === 'en' && !srvHasDevanagari(cand) && cand.toLowerCase() !== q.toLowerCase()) return cand;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  };
+    for (const attempt of attempts) {
+      try {
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: attempt.model,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: attempt.level },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  translatedText: {
+                    type: Type.STRING,
+                    description: 'Only the translated message text, with no commentary or quotes.',
+                  },
+                },
+                required: ['translatedText'],
+              },
+            },
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Translation timeout')), 5500)
+          ),
+        ]);
 
-  const SRV_DEV_WORDS: Record<string, string> = {
-    'मैं': 'main', 'मेरा': 'mera', 'मेरी': 'meri', 'मेरे': 'mere', 'मुझे': 'mujhe', 'हम': 'hum',
-    'तुम': 'tum', 'तुम्हें': 'tumhe', 'आप': 'aap', 'आपका': 'aapka', 'वह': 'woh', 'यह': 'yeh',
-    'क्या': 'kya', 'क्यों': 'kyon', 'कैसे': 'kaise', 'कहाँ': 'kahan', 'कब': 'kab', 'है': 'hai',
-    'हैं': 'hain', 'हूँ': 'hoon', 'हो': 'ho', 'था': 'tha', 'थी': 'thi', 'थे': 'the', 'नहीं': 'nahi',
-    'हाँ': 'haan', 'और': 'aur', 'पर': 'par', 'लेकिन': 'lekin', 'तो': 'toh', 'भी': 'bhi', 'से': 'se',
-    'को': 'ko', 'का': 'ka', 'की': 'ki', 'के': 'ke', 'में': 'mein', 'कर': 'kar', 'रहा': 'raha',
-    'रही': 'rahi', 'रहे': 'rahe', 'गया': 'gaya', 'आया': 'aaya', 'सब': 'sab', 'कुछ': 'kuch',
-    'बहुत': 'bahut', 'अच्छा': 'accha', 'ठीक': 'theek', 'आज': 'aaj', 'कल': 'kal', 'अभी': 'abhi',
-    'घर': 'ghar', 'चाय': 'chai', 'दोस्त': 'dost', 'भाई': 'bhai', 'यार': 'yaar', 'बात': 'baat',
-  };
-  const SRV_VOWELS: Record<string, string> = { 'अ': 'a', 'आ': 'aa', 'इ': 'i', 'ई': 'ee', 'उ': 'u', 'ऊ': 'oo', 'ऋ': 'ri', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au', 'ऑ': 'o' };
-  const SRV_MATRAS: Record<string, string> = { 'ा': 'a', 'ि': 'i', 'ी': 'ee', 'ु': 'u', 'ू': 'oo', 'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ॉ': 'o' };
-  const SRV_CONS: Record<string, string> = {
-    'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n', 'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n',
-    'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n', 'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n',
-    'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm', 'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh',
-    'ष': 'sh', 'स': 's', 'ह': 'h', 'क़': 'q', 'ख़': 'kh', 'ग़': 'gh', 'ज़': 'z', 'ड़': 'r', 'ढ़': 'rh', 'फ़': 'f',
-  };
-
-  const srvDevanagariToHinglish = (text: string): string =>
-    text.replace(/[\u0900-\u097F]+/g, (word) => {
-      if (SRV_DEV_WORDS[word]) return SRV_DEV_WORDS[word];
-      const chars = Array.from(word);
-      let out = '';
-      for (let i = 0; i < chars.length; i++) {
-        const ch = chars[i];
-        const next = chars[i + 1];
-        if (next === '़' && SRV_CONS[ch + next]) {
-          out += SRV_CONS[ch + next];
-          const after = chars[i + 2];
-          i++;
-          if (after === '्') i++;
-          else if (after && SRV_MATRAS[after]) {
-            out += SRV_MATRAS[after];
-            i++;
-          } else if (after && after !== 'ं' && after !== 'ँ' && i < chars.length - 1) {
-            out += 'a';
-          }
-          continue;
+        const rawJson = (response.text ?? '').trim();
+        if (!rawJson) continue;
+        const parsed = JSON.parse(rawJson) as { translatedText?: unknown };
+        if (typeof parsed.translatedText === 'string' && parsed.translatedText.trim()) {
+          return parsed.translatedText.trim();
         }
-        if (SRV_VOWELS[ch]) out += SRV_VOWELS[ch];
-        else if (SRV_CONS[ch]) {
-          out += SRV_CONS[ch];
-          if (next === '्') i++;
-          else if (next && SRV_MATRAS[next]) {
-            out += SRV_MATRAS[next];
-            i++;
-          } else if (next === 'ं' || next === 'ँ') {
-            out += 'an';
-            i++;
-          } else if (i < chars.length - 1 && (SRV_CONS[next] || SRV_VOWELS[next])) {
-            out += 'a';
-          }
-        } else if (SRV_MATRAS[ch]) out += SRV_MATRAS[ch];
-        else if (ch === 'ं' || ch === 'ँ') out += 'n';
-        else if (ch === 'ः') out += 'h';
-        else if (ch === '।') out += '.';
-        else if (ch !== '्' && ch !== '़') out += ch;
+      } catch {
+        // Fall through to secondary model / built-in translator
       }
-      return out;
-    });
+    }
+
+    return null;
+  };
 
   app.post('/api/translate', async (req: Request, res: Response) => {
-    const { text, targetMode } = req.body as {
+    const { text, targetMode, recentContext } = req.body as {
       text?: string;
       targetMode?: 'english' | 'hindi' | 'hinglish';
+      recentContext?: unknown;
     };
 
-    const clean = text?.trim() || '';
-    if (!clean || !targetMode) {
-      res.json({ translatedText: text || '' });
+    const rawText = typeof text === 'string' ? text : '';
+    const clean = rawText.trim();
+    if (
+      !clean ||
+      (targetMode !== 'english' && targetMode !== 'hindi' && targetMode !== 'hinglish') ||
+      isUntranslatableText(clean)
+    ) {
+      res.json({ translatedText: rawText, translated: false });
       return;
     }
 
+    const safeContext = Array.isArray(recentContext)
+      ? recentContext.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(-3)
+      : [];
+    const apiKey = getApiKeyFromRequest(req);
+    const cacheable = safeContext.length === 0 || clean.length >= 24;
+    const cacheKey = `${apiKey ? 'ai' : 'free'}::${targetMode}::${clean}`;
+
+    if (cacheable) {
+      const hit = translationCache.get(cacheKey);
+      if (hit !== undefined) {
+        res.json({ translatedText: hit, translated: hit !== clean });
+        return;
+      }
+    }
+
     try {
-      if (targetMode === 'hindi') {
-        if (srvHasDevanagari(clean) && !/[a-zA-Z]{2,}/.test(clean)) {
-          res.json({ translatedText: clean });
+      if (apiKey) {
+        const aiText = await translateWithGemini(apiKey, rawText, targetMode, safeContext);
+        if (aiText) {
+          if (cacheable) setCachedTranslation(cacheKey, aiText);
+          res.json({ translatedText: aiText, translated: aiText !== clean, engine: 'gemini' });
           return;
         }
-        if (srvLooksHinglish(clean)) {
-          const fullIt = await srvInputToolsHi(clean);
-          if (fullIt && srvHasDevanagari(fullIt) && !/[a-zA-Z]{2,}/.test(fullIt)) {
-            res.json({ translatedText: fullIt });
-            return;
-          }
-          // Mixed English + Hinglish: convert Hinglish words first, then translate remaining English spans
-          let mixed = await srvConvertHinglishTokensToDevanagari(clean, true);
-          const remainingAscii = mixed.match(/[a-zA-Z]+(?:\s+[a-zA-Z]+)*/g) || [];
-          for (const span of remainingAscii) {
-            const tr = (await srvGoogleAt(span, 'en', 'hi')) || (await srvMyMemory(span, 'en', 'hi'));
-            if (tr && srvHasDevanagari(tr)) {
-              mixed = mixed.replace(span, tr);
-            }
-          }
-          if (/[a-zA-Z]{2,}/.test(mixed)) {
-            mixed = await srvConvertHinglishTokensToDevanagari(mixed, false);
-          }
-          if (srvHasDevanagari(mixed)) {
-            res.json({ translatedText: mixed });
-            return;
-          }
-        }
-        const gAt = await srvGoogleAt(clean, 'auto', 'hi');
-        if (gAt && srvHasDevanagari(gAt)) {
-          res.json({ translatedText: gAt });
-          return;
-        }
-        const mm = await srvMyMemory(clean, 'en', 'hi');
-        if (mm && srvHasDevanagari(mm)) {
-          res.json({ translatedText: mm });
-          return;
-        }
-        const fallbackWords = await srvConvertHinglishTokensToDevanagari(clean, false);
-        res.json({ translatedText: fallbackWords || clean });
-        return;
       }
 
-      if (targetMode === 'english') {
-        const hasDev = srvHasDevanagari(clean);
-        const isHing = srvLooksHinglish(clean);
-        if (!hasDev && !isHing) {
-          res.json({ translatedText: clean });
-          return;
-        }
-        let src = clean;
-        if (!hasDev && isHing) {
-          const fullHi = await srvInputToolsHi(clean);
-          if (fullHi && srvHasDevanagari(fullHi) && !/[a-zA-Z]{2,}/.test(fullHi)) {
-            src = fullHi;
-          } else {
-            src = await srvConvertHinglishTokensToDevanagari(clean, true);
-          }
-        }
-        const gAt = await srvGoogleAt(src, srvHasDevanagari(src) ? 'hi' : 'auto', 'en');
-        if (gAt && !srvHasDevanagari(gAt)) {
-          res.json({ translatedText: gAt });
-          return;
-        }
-        const mm = await srvMyMemory(src, 'hi', 'en');
-        res.json({ translatedText: mm || clean });
-        return;
+      const fallback = await runFreeTranslationPipeline(rawText, targetMode, 'at');
+      if (cacheable && fallback.translated) {
+        setCachedTranslation(cacheKey, fallback.text);
       }
-
-      // hinglish mix
-      if (!srvHasDevanagari(clean) && srvLooksHinglish(clean)) {
-        res.json({ translatedText: clean });
-        return;
-      }
-      if (srvHasDevanagari(clean)) {
-        res.json({ translatedText: srvDevanagariToHinglish(clean) });
-        return;
-      }
-      const hiText =
-        (await srvGoogleAt(clean, 'en', 'hi')) || (await srvMyMemory(clean, 'en', 'hi'));
-      if (hiText && srvHasDevanagari(hiText)) {
-        res.json({ translatedText: srvDevanagariToHinglish(hiText) });
-        return;
-      }
-      res.json({ translatedText: clean });
+      res.json({
+        translatedText: fallback.text,
+        translated: fallback.translated,
+        engine: 'builtin',
+      });
     } catch {
-      res.json({ translatedText: clean });
+      res.json({ translatedText: clean, translated: false });
     }
   });
 

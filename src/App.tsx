@@ -200,6 +200,7 @@ export default function App() {
   const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
+  const [revealedOriginalIds, setRevealedOriginalIds] = useState<Record<string, boolean>>({});
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const [emojiSendMode, setEmojiSendMode] = useState<'big' | 'insert'>('big');
 
@@ -215,6 +216,8 @@ export default function App() {
   const translationModeRef = useRef(translationMode);
   const chatTranslationOverridesRef = useRef(chatTranslationOverrides);
   const companionsRef = useRef(companions);
+  const apiKeyRef = useRef(apiKey);
+  const messagesByCompanionRef = useRef(messagesByCompanion);
   const activeChatIdRef = useRef('');
   const mobileViewRef = useRef<MobileView>(mobileView);
 
@@ -243,6 +246,14 @@ export default function App() {
   useEffect(() => {
     mobileViewRef.current = mobileView;
   }, [mobileView]);
+
+  useEffect(() => {
+    apiKeyRef.current = apiKey;
+  }, [apiKey]);
+
+  useEffect(() => {
+    messagesByCompanionRef.current = messagesByCompanion;
+  }, [messagesByCompanion]);
 
   // Adjust only while the mobile soft keyboard is actually open so the chat header stays visible without interfering with normal taps/scroll
   useEffect(() => {
@@ -532,8 +543,17 @@ export default function App() {
         chatTranslationOverridesRef.current[sender.id] ?? translationModeRef.current;
       let displayText = packet.text;
 
-      if (mode !== 'off') {
-        const result = await translateMessageText(packet.text, mode);
+      if (mode !== 'off' && getEmojiOnlyCount(packet.text) === 0) {
+        const recentContext = (messagesByCompanionRef.current[sender.id] || [])
+          .slice(-3)
+          .map((m) => m.originalText || m.text)
+          .filter(Boolean);
+        const result = await translateMessageText(
+          packet.text,
+          mode,
+          apiKeyRef.current,
+          recentContext
+        );
         displayText = result.text;
       }
 
@@ -1041,8 +1061,12 @@ export default function App() {
     let originalText: string | undefined;
 
     if (activeMode !== 'off' && getEmojiOnlyCount(raw) === 0) {
+      const recentContext = (messagesByCompanionRef.current[chatId] || [])
+        .slice(-3)
+        .map((m) => m.originalText || m.text)
+        .filter(Boolean);
       setIsTranslatingOutgoing(true);
-      const result = await translateMessageText(raw, activeMode);
+      const result = await translateMessageText(raw, activeMode, apiKeyRef.current, recentContext);
       setIsTranslatingOutgoing(false);
       if (result.translated) {
         outgoingText = result.text;
@@ -1225,10 +1249,24 @@ export default function App() {
       }
 
       if (accumulatedText.trim()) {
-        let finalReply = accumulatedText.trim();
-        if (activeMode !== 'off') {
-          const tr = await translateMessageText(finalReply, activeMode);
+        const rawReply = accumulatedText.trim();
+        let finalReply = rawReply;
+        let replyOriginal: string | undefined;
+        if (activeMode !== 'off' && getEmojiOnlyCount(rawReply) === 0) {
+          const recentContext = nextWithUser
+            .slice(-3)
+            .map((m) => m.originalText || m.text)
+            .filter(Boolean);
+          const tr = await translateMessageText(
+            rawReply,
+            activeMode,
+            apiKeyRef.current,
+            recentContext
+          );
           finalReply = tr.text;
+          if (tr.translated && tr.text !== rawReply) {
+            replyOriginal = rawReply;
+          }
         }
         const finalMsgs: ChatMessage[] = [
           ...nextWithUser,
@@ -1236,6 +1274,7 @@ export default function App() {
             id: assistantMsgId,
             role: 'model',
             text: finalReply,
+            originalText: replyOriginal,
             timestamp: Date.now(),
           },
         ];
@@ -2064,7 +2103,9 @@ export default function App() {
                       } ${isSelected ? 'ring-2 ring-rose-500/45' : ''}`}
                     >
                       <p className={`whitespace-pre-wrap break-words ${activeTextStyleClass}`}>
-                        {msg.text}
+                        {revealedOriginalIds[msg.id] && msg.originalText
+                          ? msg.originalText
+                          : msg.text}
                       </p>
 
                       {msg.isError && (
@@ -2084,15 +2125,31 @@ export default function App() {
                       )}
 
                       <div
-                        className={`tabular-nums mt-0.5 text-right text-[10px] leading-none ${
+                        className={`mt-0.5 flex items-center justify-end gap-2 text-[10px] leading-none ${
                           msg.isError
                             ? 'text-rose-500 dark:text-rose-300'
                             : isUser
-                              ? 'text-teal-100/80'
+                              ? 'text-teal-100/85'
                               : 'text-slate-400 dark:text-slate-500'
                         }`}
                       >
-                        {formatTime(msg.timestamp)}
+                        {msg.originalText && msg.originalText !== msg.text && !msg.isError && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRevealedOriginalIds((prev) => ({
+                                ...prev,
+                                [msg.id]: !prev[msg.id],
+                              }));
+                            }}
+                            className="inline-flex items-center gap-0.5 font-medium underline-offset-2 opacity-85 hover:underline hover:opacity-100"
+                          >
+                            <Languages className="h-2.5 w-2.5" />
+                            {revealedOriginalIds[msg.id] ? 'Translated' : 'Original'}
+                          </button>
+                        )}
+                        <span className="tabular-nums">{formatTime(msg.timestamp)}</span>
                       </div>
                     </div>
                   )}
